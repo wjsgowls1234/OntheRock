@@ -3,11 +3,13 @@ import {
   View, Text, StyleSheet, TouchableOpacity,
   ScrollView, Animated, Easing, Dimensions, Image,
   PanResponder, LayoutChangeEvent, Platform, ActivityIndicator,
-  TextInput, Keyboard,
+  TextInput, Keyboard, Alert, Modal, KeyboardAvoidingView,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, Ellipse, Line, LinearGradient, Path, Polygon, RadialGradient, Rect as SvgRect, Stop, Text as SvgText } from 'react-native-svg';
 import { create } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Audio } from 'expo-av';
 import './global.css';
 
@@ -41,24 +43,27 @@ const NEON_PINK_PURPLE = '#e040fb';   // neon pink-purple for dark-mode sign
 // BGM TRACKS  (internet radio streams; user can swap URLs)
 // ─────────────────────────────────────────────────────────────────
 const BGM_TRACKS = [
-  { label: 'JAZZ',   url: 'https://listen.181fm.com/181-jazz_128k.mp3',   color: '#ffb830' },
-  { label: 'LOUNGE', url: 'https://listen.181fm.com/181-smooth_128k.mp3', color: '#00e0ff' },
-  { label: 'BLUES',  url: 'https://listen.181fm.com/181-blues_128k.mp3',  color: '#b000ff' },
+  { label: 'JAZZ',   url: 'https://knkx-live-a.edge.audiocdn.com/6285_128k',   color: '#ffb830' },
+  { label: 'LOUNGE', url: 'https://streaming.live365.com/b05055_128mp3',       color: '#00e0ff' },
+  { label: 'BLUES',  url: 'http://ais-sa2.wdc01.cdnstream.com:80/1992_128.mp3', color: '#b000ff' },
 ] as const;
 type BgmMoodIdx = 0 | 1 | 2;
 
 // Module-level singleton — persists across screen changes and re-renders
 let _bgmSound: Audio.Sound | null = null;
 
-async function _bgmStart(url: string): Promise<void> {
+async function _bgmStart(url: string): Promise<boolean> {
   try {
     const { sound } = await Audio.Sound.createAsync(
       { uri: url },
       { shouldPlay: true, volume: 0.55 },
     );
     _bgmSound = sound;
-  } catch {
+    return true;
+  } catch (error) {
+    console.warn("BGM playback failed to load URL:", url, error);
     _bgmSound = null;
+    return false;
   }
 }
 
@@ -443,7 +448,16 @@ interface InventoryItem {
   myNote?: { en: string; ko: string };
 }
 interface MixIngredient {
-  id: string; name: string; nameKo: string; type: string; color: string; baseProfile: FlavorP;
+  id: string;
+  name: string;
+  nameKo: string;
+  type: 'Spirit' | 'Mixer' | 'Syrup' | 'Juice' | 'Bitters' | 'Base' | string;
+  color: string;
+  baseProfile: FlavorP;
+  role: 'base' | 'modifier' | 'sour' | 'sweet' | 'bitter' | 'aromatic' | 'lengthener';
+  abv: number;
+  sugar: number;
+  acid: number;
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -451,48 +465,81 @@ interface MixIngredient {
 // ─────────────────────────────────────────────────────────────────
 const BOTTLE_VSCALE: number[] = [1.00, 0.93, 0.87, 0.97, 0.95, 0.90, 0.88, 0.96];
 
-const INVENTORY: InventoryItem[] = [
-  { id:'1', name:'Bourbon',  apiName:'Bourbon',  spiritType:'whiskey', brand:"Maker's Mark",  abv:45, quantity:'high',
-    profile:{sweet:4,sour:1,bitter:2,body:4,aroma:4}, desc:{en:"Rich American whiskey with vanilla, caramel, and toasted oak.", ko:'바닐라와 캐러멜, 구운 오크의 풍미가 깊은 미국 위스키.'},
-    myRating:4, purchaseDate:'2025.11.08', purchasePlace:'Total Wine & More', openedDate:'2025.11.15',
-    myNote:{en:'Perfect for cold evenings. The vanilla finish lingers beautifully.', ko:'추운 저녁에 딱이에요. 바닐라 피니시가 길고 근사합니다.'} },
-  { id:'2', name:'Gin',      apiName:'Gin',       spiritType:'gin',     brand:"Hendrick's",    abv:44, quantity:'full',
-    profile:{sweet:1,sour:1,bitter:2,body:2,aroma:5}, desc:{en:'Floral gin distilled with rose petals and cucumber.', ko:'장미 꽃잎과 오이로 증류한 플로럴 진.'},
-    myRating:5, purchaseDate:'2025.10.22', purchasePlace:'이마트 트레이더스', openedDate:'2025.10.25',
-    myNote:{en:'My absolute go-to for summer G&Ts. Floral and delicate.', ko:'여름 진토닉으로 최고예요. 플로럴하고 섬세합니다.'} },
-  { id:'3', name:'Campari',  apiName:'Campari',   spiritType:'campari', brand:'Campari',       abv:25, quantity:'medium',
-    profile:{sweet:2,sour:1,bitter:5,body:3,aroma:3}, desc:{en:'Intensely bitter Italian aperitivo with citrus and herbs.', ko:'강렬한 쓴맛의 이탈리안 아페리티보, 시트러스와 허브.'},
-    myRating:3, purchaseDate:'2025.09.14', purchasePlace:'현대면세점', openedDate:'2025.09.20',
-    myNote:{en:'Acquired taste. Grew on me over many Negroni Sundays.', ko:'처음엔 너무 쓴 맛이 강했는데, 네그로니 선데이를 반복하며 좋아졌어요.'} },
-  { id:'4', name:'Vodka',    apiName:'Vodka',     spiritType:'vodka',   brand:'Grey Goose',    abv:40, quantity:'full',
-    profile:{sweet:1,sour:0,bitter:1,body:2,aroma:1}, desc:{en:'Ultra-smooth French grain spirit, clean and pure.', ko:'깨끗하고 순수한 프랑스산 초부드러운 그레인 스피릿.'},
-    myRating:4, purchaseDate:'2025.12.01', purchasePlace:'Costco', openedDate:'2025.12.05',
-    myNote:{en:'Silky smooth on the rocks. Clean finish with absolutely no burn.', ko:'온더록으로 마시면 정말 부드러워요. 타는 느낌 없이 깔끔합니다.'} },
-  { id:'5', name:'Scotch',   apiName:'Scotch',    spiritType:'whiskey', brand:'Glenfarclas 15',abv:46, quantity:'high',
-    profile:{sweet:3,sour:0,bitter:3,body:5,aroma:5}, desc:{en:'Sherried Speyside single malt, rich and deeply complex.', ko:'쉐리 캐스크 숙성 스페이사이드 싱글몰트, 깊고 복합적인 풍미.'},
-    myRating:5, purchaseDate:'2025.08.30', purchasePlace:'인천공항 면세점', openedDate:'2025.09.10',
-    myNote:{en:'The sherry cask richness is unmatched. My bar\'s crown jewel.', ko:'쉐리 캐스크의 깊이는 정말 독보적입니다. 제 바의 보석이에요.'} },
-  { id:'6', name:'Tequila',  apiName:'Tequila',   spiritType:'tequila', brand:"Patrón Silver", abv:40, quantity:'medium',
-    profile:{sweet:2,sour:2,bitter:1,body:3,aroma:4}, desc:{en:'Crisp 100% Blue Agave silver tequila with fresh citrus notes.', ko:'100% 블루 아가베의 신선한 시트러스 노트를 지닌 테킬라.'},
-    myRating:4, purchaseDate:'2025.10.05', purchasePlace:'홈플러스', openedDate:'2025.10.08',
-    myNote:{en:'Smooth enough to sip straight. The agave brightness really shines.', ko:'그냥 마셔도 맛있는 테킬라예요. 아가베 향이 깔끔하게 살아있어요.'} },
-  { id:'7', name:'Cognac',   apiName:'Cognac',    spiritType:'brandy',  brand:'Hennessy VS',   abv:40, quantity:'low',
-    profile:{sweet:3,sour:1,bitter:2,body:4,aroma:5}, desc:{en:'Classic French cognac with dried fruit, oak, and spice.', ko:'말린 과일과 오크, 스파이스의 클래식 프렌치 코냑.'},
-    myRating:3, purchaseDate:'2025.07.20', purchasePlace:'롯데면세점', openedDate:'2025.08.01',
-    myNote:{en:'A gift from a close friend. Warm and fruity — lovely after dinner.', ko:'친구에게 선물받았어요. 따뜻하고 과일 향이 은은해서 식후주로 좋아요.'} },
-  { id:'8', name:'Amaretto', apiName:'Amaretto',  spiritType:'amaretto',brand:'Disaronno',     abv:28, quantity:'high',
-    profile:{sweet:5,sour:0,bitter:2,body:3,aroma:5}, desc:{en:'Sweet Italian almond liqueur with apricot kernel notes.', ko:'살구씨 향의 달콤한 이탈리안 아몬드 리큐어.'},
-    myRating:4, purchaseDate:'2025.11.28', purchasePlace:'홈플러스', openedDate:'2025.12.01',
-    myNote:{en:'Dangerously drinkable. Dessert in a glass.', ko:'너무 맛있어서 위험해요. 한 잔으로 디저트 대용입니다.'} },
-];
 
 
-const MIX_INGREDIENTS: MixIngredient[] = [
-  { id:'1', name:'Bourbon Whiskey',  nameKo:'버번 위스키',    type:'Spirit', color:'#d07818', baseProfile:{sweet:2,sour:0,bitter:3,body:5,aroma:4} },
-  { id:'2', name:'Ginger Ale',       nameKo:'진저에일',       type:'Mixer',  color:'#b8cc28', baseProfile:{sweet:4,sour:1,bitter:1,body:2,aroma:2} },
-  { id:'3', name:'Grapefruit Syrup', nameKo:'자몽 시럽',      type:'Syrup',  color:'#e04428', baseProfile:{sweet:5,sour:4,bitter:2,body:2,aroma:4} },
-  { id:'4', name:'Espresso',         nameKo:'에스프레소',     type:'Mixer',  color:'#3a1408', baseProfile:{sweet:0,sour:2,bitter:5,body:4,aroma:5} },
-  { id:'5', name:'Lime Juice',       nameKo:'라임 주스',      type:'Juice',  color:'#44aa14', baseProfile:{sweet:1,sour:5,bitter:1,body:1,aroma:3} },
+
+
+const PANTRY_INGREDIENTS: MixIngredient[] = [
+  // 1. Sour (산미료)
+  {
+    id: 'p_lime', name: 'Lime Juice', nameKo: '라임 주스', type: 'Juice', color: '#5cb85c',
+    baseProfile: { sweet: 1, sour: 5, bitter: 1, body: 1, aroma: 3 },
+    role: 'sour', abv: 0, sugar: 1, acid: 5
+  },
+  {
+    id: 'p_lemon', name: 'Lemon Juice', nameKo: '레몬 주스', type: 'Juice', color: '#f0ad4e',
+    baseProfile: { sweet: 1, sour: 5, bitter: 1, body: 1, aroma: 3 },
+    role: 'sour', abv: 0, sugar: 1, acid: 5
+  },
+  // 2. Sweet (감미료)
+  {
+    id: 'p_syrup', name: 'Simple Syrup', nameKo: '심플 시럽', type: 'Syrup', color: '#fcfcfc',
+    baseProfile: { sweet: 5, sour: 0, bitter: 0, body: 2, aroma: 1 },
+    role: 'sweet', abv: 0, sugar: 5, acid: 0
+  },
+  {
+    id: 'p_honey', name: 'Honey Syrup', nameKo: '꿀 시럽', type: 'Syrup', color: '#ffc107',
+    baseProfile: { sweet: 5, sour: 0, bitter: 1, body: 3, aroma: 4 },
+    role: 'sweet', abv: 0, sugar: 5, acid: 0
+  },
+  {
+    id: 'p_grenadine', name: 'Grenadine Syrup', nameKo: '그레나딘 시럽', type: 'Syrup', color: '#d9534f',
+    baseProfile: { sweet: 5, sour: 1, bitter: 0, body: 2, aroma: 3 },
+    role: 'sweet', abv: 0, sugar: 5, acid: 1
+  },
+  // 3. Modifier (리큐어 / 보조주)
+  {
+    id: 'p_sverm', name: 'Sweet Vermouth', nameKo: '스위트 베르무트', type: 'Spirit', color: '#8b0000',
+    baseProfile: { sweet: 4, sour: 1, bitter: 3, body: 3, aroma: 4 },
+    role: 'modifier', abv: 16, sugar: 4, acid: 1
+  },
+  {
+    id: 'p_dverm', name: 'Dry Vermouth', nameKo: '드라이 베르무트', type: 'Spirit', color: '#ffffe0',
+    baseProfile: { sweet: 1, sour: 2, bitter: 2, body: 2, aroma: 3 },
+    role: 'modifier', abv: 18, sugar: 1, acid: 2
+  },
+  {
+    id: 'p_triple', name: 'Triple Sec', nameKo: '트리플 섹', type: 'Spirit', color: '#ffffe0',
+    baseProfile: { sweet: 4, sour: 1, bitter: 1, body: 2, aroma: 4 },
+    role: 'modifier', abv: 30, sugar: 4, acid: 1
+  },
+  // 4. Bitter (비터스)
+  {
+    id: 'p_bitters', name: 'Angostura Bitters', nameKo: '앙고스투라 비터스', type: 'Bitters', color: '#5b3a29',
+    baseProfile: { sweet: 1, sour: 0, bitter: 5, body: 2, aroma: 5 },
+    role: 'bitter', abv: 44, sugar: 1, acid: 0
+  },
+  // 5. Lengthener (탄산수 / 희석제)
+  {
+    id: 'p_soda', name: 'Soda Water', nameKo: '탄산수', type: 'Mixer', color: '#e6f2ff',
+    baseProfile: { sweet: 0, sour: 0, bitter: 0, body: 1, aroma: 0 },
+    role: 'lengthener', abv: 0, sugar: 0, acid: 0
+  },
+  {
+    id: 'p_tonic', name: 'Tonic Water', nameKo: '토닉 워터', type: 'Mixer', color: '#f0f8ff',
+    baseProfile: { sweet: 3, sour: 1, bitter: 2, body: 1, aroma: 2 },
+    role: 'lengthener', abv: 0, sugar: 3, acid: 1
+  },
+  {
+    id: 'p_ginger', name: 'Ginger Ale', nameKo: '진저에일', type: 'Mixer', color: '#fcf8e3',
+    baseProfile: { sweet: 4, sour: 1, bitter: 1, body: 2, aroma: 2 },
+    role: 'lengthener', abv: 0, sugar: 4, acid: 1
+  },
+  {
+    id: 'p_cola', name: 'Cola', nameKo: '콜라', type: 'Mixer', color: '#2b1a0a',
+    baseProfile: { sweet: 4, sour: 1, bitter: 1, body: 2, aroma: 3 },
+    role: 'lengthener', abv: 0, sugar: 4, acid: 1
+  }
 ];
 
 // PAST_DRINKS_DB defined above with RecipeCategory types
@@ -753,43 +800,167 @@ interface AppStore {
   savedRecipeIds: string[];   toggleSavedRecipe: (id: string) => void;
   journalEntries:   JournalEntry[]; addJournalEntry: (e: JournalEntry) => void;
   barModeVisible:   boolean;        setBarModeVisible: (v: boolean) => void;
+  inventoryItems: InventoryItem[];
+  shelf0Ids: string[];
+  shelf1Ids: string[];
+  setShelf0Ids: (ids: string[]) => void;
+  setShelf1Ids: (ids: string[]) => void;
+  addInventoryItem: (item: InventoryItem) => void;
+  removeInventoryItem: (id: string) => void;
+  updateInventoryItem: (id: string, updates: Partial<InventoryItem>) => void;
+  customRecipes: Recipe[];
+  addCustomRecipe: (r: Recipe) => void;
+  seedInjected: boolean;
+  setSeedInjected: (v: boolean) => void;
 }
-const useAppStore = create<AppStore>((set) => ({
-  lang:          'ko',
-  toggleLang:    () => set((s) => ({ lang:  s.lang  === 'en'   ? 'ko'   : 'en'   })),
-  theme:         'light',
-  toggleTheme:   () => set((s) => ({ theme: s.theme === 'dark' ? 'light': 'dark'  })),
-  bgmPlaying:    false,
-  setBgmPlaying: (v) => set({ bgmPlaying: v }),
-  bgmMoodIdx:    0,
-  setBgmMoodIdx: (n) => set({ bgmMoodIdx: n }),
-  homeCabH:      0,
-  setHomeCabH:   (h) => set({ homeCabH: h }),
-  homeCabTop:    0,
-  setHomeCabTop: (y) => set({ homeCabTop: y }),
-  savedBarIds:    ['bp5','bp9','bp13'],
-  toggleSavedBar:    (id) => set((s) => ({ savedBarIds:    s.savedBarIds.includes(id)    ? s.savedBarIds.filter(x => x !== id)    : [...s.savedBarIds, id]    })),
-  savedSpiritIds: ['ss1','ss4','ss6','ss13','ss20'],
-  toggleSavedSpirit: (id) => set((s) => ({ savedSpiritIds: s.savedSpiritIds.includes(id) ? s.savedSpiritIds.filter(x => x !== id) : [...s.savedSpiritIds, id] })),
-  savedRecipeIds: ['r1','r3','r7','r9','r12','r14'],
-  toggleSavedRecipe: (id) => set((s) => ({ savedRecipeIds: s.savedRecipeIds.includes(id) ? s.savedRecipeIds.filter(x => x !== id) : [...s.savedRecipeIds, id] })),
-  journalEntries: [],
-  addJournalEntry: (entry) => set((s) => ({ journalEntries: [entry, ...s.journalEntries] })),
-  barModeVisible: false,
-  setBarModeVisible: (v) => set({ barModeVisible: v }),
+const useAppStore = create<AppStore>()(
+  persist(
+    (set) => ({
+      lang:          'ko',
+      toggleLang:    () => set((s) => ({ lang:  s.lang  === 'en'   ? 'ko'   : 'en'   })),
+      theme:         'light',
+      toggleTheme:   () => set((s) => ({ theme: s.theme === 'dark' ? 'light': 'dark'  })),
+      bgmPlaying:    false,
+      setBgmPlaying: (v) => set({ bgmPlaying: v }),
+      bgmMoodIdx:    0, // Initial mood index will be synced on mount
+      setBgmMoodIdx: (n) => set({ bgmMoodIdx: n }),
+      homeCabH:      0,
+      setHomeCabH:   (h) => set({ homeCabH: h }),
+      homeCabTop:    0,
+      setHomeCabTop: (y) => set({ homeCabTop: y }),
+      savedBarIds:    ['bp5','bp9','bp13'],
+      toggleSavedBar:    (id) => set((s) => ({ savedBarIds:    s.savedBarIds.includes(id)    ? s.savedBarIds.filter(x => x !== id)    : [...s.savedBarIds, id]    })),
+      savedSpiritIds: ['ss1','ss4','ss6','ss13','ss20'],
+      toggleSavedSpirit: (id) => set((s) => ({ savedSpiritIds: s.savedSpiritIds.includes(id) ? s.savedSpiritIds.filter(x => x !== id) : [...s.savedSpiritIds, id] })),
+      savedRecipeIds: ['r1','r3','r7','r9','r12','r14'],
+      toggleSavedRecipe: (id) => set((s) => ({ savedRecipeIds: s.savedRecipeIds.includes(id) ? s.savedRecipeIds.filter(x => x !== id) : [...s.savedRecipeIds, id] })),
+      journalEntries: [],
+      addJournalEntry: (entry) => set((s) => ({ journalEntries: [entry, ...s.journalEntries] })),
+      barModeVisible: false,
+      setBarModeVisible: (v) => set({ barModeVisible: v }),
+      inventoryItems: [],
+      shelf0Ids: [],
+      shelf1Ids: [],
+      setShelf0Ids: (ids) => set({ shelf0Ids: ids }),
+      setShelf1Ids: (ids) => set({ shelf1Ids: ids }),
+      addInventoryItem: (item) => set((s) => ({
+        inventoryItems: [...s.inventoryItems, item],
+        shelf1Ids: [...s.shelf1Ids, item.id],
+      })),
+      removeInventoryItem: (id) => set((s) => ({
+        inventoryItems: s.inventoryItems.filter(x => x.id !== id),
+        shelf0Ids: s.shelf0Ids.filter(x => x !== id),
+        shelf1Ids: s.shelf1Ids.filter(x => x !== id),
+      })),
+      updateInventoryItem: (id, updates) => set((s) => ({
+        inventoryItems: s.inventoryItems.map(x => x.id === id ? { ...x, ...updates } : x),
+      })),
+      customRecipes: [],
+      addCustomRecipe: (r) => set((s) => ({ customRecipes: [...s.customRecipes, r] })),
+      seedInjected: false,
+      setSeedInjected: (v) => set({ seedInjected: v }),
+    }),
+    {
+      name: 'ontherock-app-storage',
+      storage: createJSONStorage(() => AsyncStorage),
+      partialize: (state) => ({
+        lang: state.lang,
+        theme: state.theme,
+        savedBarIds: state.savedBarIds,
+        savedSpiritIds: state.savedSpiritIds,
+        savedRecipeIds: state.savedRecipeIds,
+        journalEntries: state.journalEntries,
+        inventoryItems: state.inventoryItems,
+        shelf0Ids: state.shelf0Ids,
+        shelf1Ids: state.shelf1Ids,
+        customRecipes: state.customRecipes,
+        seedInjected: state.seedInjected,
+      }),
+    }
+  )
+);
+
+interface MixSelection {
+  ingredientId: string;
+  parts: number;
+}
+interface MixStore {
+  selections: MixSelection[];
+  iceCount: number;
+  glassType: GlassType;
+  addPart: (id: string) => void;
+  removePart: (id: string) => void;
+  removeIngredient: (id: string) => void;
+  setIceCount: (count: number | ((prev: number) => number)) => void;
+  setGlassType: (glass: GlassType) => void;
+  clear: () => void;
+}
+const useMixStore = create<MixStore>((set) => ({
+  selections: [],
+  iceCount: 0,
+  glassType: 'rocks',
+  addPart: (id) => set((s) => {
+    const idx = s.selections.findIndex(x => x.ingredientId === id);
+    if (idx > -1) {
+      const next = [...s.selections];
+      next[idx] = { ...next[idx], parts: Math.min(10, next[idx].parts + 1) };
+      return { selections: next };
+    } else {
+      if (s.selections.length >= 4) return s;
+      return { selections: [...s.selections, { ingredientId: id, parts: 1 }] };
+    }
+  }),
+  removePart: (id) => set((s) => {
+    const idx = s.selections.findIndex(x => x.ingredientId === id);
+    if (idx === -1) return s;
+    const next = [...s.selections];
+    if (next[idx].parts > 1) {
+      next[idx] = { ...next[idx], parts: next[idx].parts - 1 };
+      return { selections: next };
+    } else {
+      return { selections: s.selections.filter(x => x.ingredientId !== id) };
+    }
+  }),
+  removeIngredient: (id) => set((s) => ({
+    selections: s.selections.filter(x => x.ingredientId !== id)
+  })),
+  setIceCount: (count) => set((s) => ({
+    iceCount: typeof count === 'function' ? count(s.iceCount) : count
+  })),
+  setGlassType: (glass) => set({ glassType: glass }),
+  clear: () => set({ selections: [], iceCount: 0, glassType: 'rocks' }),
 }));
 
-interface MixStore { selected: MixIngredient[]; toggle: (i: MixIngredient) => void; clear: () => void }
-const useMixStore = create<MixStore>((set) => ({
-  selected: [],
-  toggle: (ing) => set((s) => {
-    const has = s.selected.some((i) => i.id === ing.id);
-    if (has) return { selected: s.selected.filter((i) => i.id !== ing.id) };
-    if (s.selected.length >= 4) return s;
-    return { selected: [...s.selected, ing] };
-  }),
-  clear: () => set({ selected: [] }),
-}));
+function useSelectedIngredients() {
+  const { selections } = useMixStore();
+  const { inventoryItems } = useAppStore();
+  
+  return useMemo(() => {
+    const baseIngredients: MixIngredient[] = inventoryItems.map(item => ({
+      id: item.id,
+      name: item.brand || item.name,
+      nameKo: item.brand || item.name,
+      type: 'Base',
+      color: item.spiritType === 'whiskey' ? '#d07818' :
+             item.spiritType === 'gin' ? '#bce0f0' :
+             item.spiritType === 'vodka' ? '#e0f0ff' :
+             item.spiritType === 'rum' ? '#ebdca5' :
+             item.spiritType === 'tequila' ? '#ebf5db' :
+             item.spiritType === 'brandy' ? '#b05810' : '#ffffff',
+      baseProfile: item.profile,
+      role: 'base',
+      abv: item.abv || 40,
+      sugar: 1,
+      acid: 0,
+    }));
+    
+    const all = [...baseIngredients, ...PANTRY_INGREDIENTS];
+    
+    return selections
+      .map(sel => all.find(x => x.id === sel.ingredientId))
+      .filter((x): x is MixIngredient => x !== undefined);
+  }, [selections, inventoryItems]);
+}
 
 // ─────────────────────────────────────────────────────────────────
 // THEME HOOKS
@@ -811,7 +982,7 @@ function useIsDark(): boolean {
 // BGM BUTTON
 // ─────────────────────────────────────────────────────────────────
 function BGMButton() {
-  const { bgmPlaying, setBgmPlaying, bgmMoodIdx, setBgmMoodIdx } = useAppStore();
+  const { bgmPlaying, setBgmPlaying, bgmMoodIdx, setBgmMoodIdx, lang } = useAppStore();
   const C      = useColors();
   const isDark = useIsDark();
   const styles = useStyles();
@@ -872,14 +1043,22 @@ function BGMButton() {
       setBgmPlaying(true);
       setExpanded(true);
       setLoading(true);
-      await _bgmStart(BGM_TRACKS[bgmMoodIdx].url);
+      const success = await _bgmStart(BGM_TRACKS[bgmMoodIdx].url);
       setLoading(false);
+      if (!success) {
+        setBgmPlaying(false);
+        setExpanded(false);
+        Alert.alert(
+          lang === 'ko' ? "알림" : "Notification",
+          lang === 'ko' ? "BGM 스트리밍을 불러오지 못했습니다. 네트워크 상태 또는 스트림 주소를 확인해 주세요." : "Failed to load the BGM stream. Please check your network connection or the stream URL."
+        );
+      }
     } else {
       setExpanded(false);
       setBgmPlaying(false);
       _bgmStop();
     }
-  }, [loading, bgmPlaying, expanded, bgmMoodIdx, setBgmPlaying]);
+  }, [loading, bgmPlaying, expanded, bgmMoodIdx, setBgmPlaying, lang]);
 
   // Long-press: cycle mood (restarts stream if playing)
   const handleLongPress = useCallback(async () => {
@@ -889,10 +1068,18 @@ function BGMButton() {
     if (bgmPlaying) {
       setLoading(true);
       await _bgmStop();
-      await _bgmStart(BGM_TRACKS[next].url);
+      const success = await _bgmStart(BGM_TRACKS[next].url);
       setLoading(false);
+      if (!success) {
+        setBgmPlaying(false);
+        setExpanded(false);
+        Alert.alert(
+          lang === 'ko' ? "알림" : "Notification",
+          lang === 'ko' ? "BGM 스트리밍을 불러오지 못했습니다. 네트워크 상태 또는 스트림 주소를 확인해 주세요." : "Failed to load the BGM stream. Please check your network connection or the stream URL."
+        );
+      }
     }
-  }, [loading, bgmMoodIdx, bgmPlaying, setBgmMoodIdx, setBgmPlaying]);
+  }, [loading, bgmMoodIdx, bgmPlaying, setBgmMoodIdx, setBgmPlaying, lang]);
 
   const track     = BGM_TRACKS[bgmMoodIdx];
   const playColor = isDark ? '#f0d0ff' : C.accent;
@@ -1071,7 +1258,7 @@ const SCREEN_COMPONENTS = [
 // HOME SCREEN ECHO  (visual-only replica for the left rubber-band zone)
 // ─────────────────────────────────────────────────────────────────
 function HomeScreenEcho() {
-  const { lang, theme, bgmPlaying, homeCabH } = useAppStore();
+  const { lang, theme, bgmPlaying, homeCabH, inventoryItems } = useAppStore();
   const C      = useColors();
   const isDark = useIsDark();
   const styles = useStyles();
@@ -1111,7 +1298,7 @@ function HomeScreenEcho() {
             </View>
           </View>
         </View>
-        <Text style={styles.homeCount}>{t.barCount(INVENTORY.length)}</Text>
+        <Text style={styles.homeCount}>{t.barCount(inventoryItems.length)}</Text>
       </SafeAreaView>
 
       <View style={styles.cabinetArea}>
@@ -1593,6 +1780,7 @@ function ShelfRow({ plankY, items, focusedId, onTapBottle, draggingId, onDragSta
 
   const scrollViewRef = useRef<ScrollView | null>(null);
   const scrollXRef    = useRef(0);
+  const { inventoryItems } = useAppStore();
 
   // Claim horizontal gestures that start inside this shelf row so they can't
   // bubble up to SlidingTabContainer and trigger a screen transition.
@@ -1657,7 +1845,7 @@ function ShelfRow({ plankY, items, focusedId, onTapBottle, draggingId, onDragSta
           <ShelfBottle
             key={item.id}
             item={item}
-            index={INVENTORY.indexOf(item)}
+            index={inventoryItems.indexOf(item)}
             onTap={onTapBottle}
             isFocused={focusedId === item.id}
             isAnyFocused={focusedId !== null}
@@ -2074,11 +2262,12 @@ function CounterDecorations() {
 // BOTTOM PANEL
 // ─────────────────────────────────────────────────────────────────
 function BottomPanel({ item, t, onClose }: { item: InventoryItem; t: Texts; onClose: () => void }) {
-  const { lang } = useAppStore();
+  const { lang, updateInventoryItem, removeInventoryItem } = useAppStore();
   const C        = useColors();
   const styles   = useStyles();
   const rating   = item.myRating ?? 0;
   const hasInfo  = item.purchaseDate != null || item.purchasePlace != null || item.openedDate != null;
+
   return (
     <ScrollView style={styles.panelScroll} contentContainerStyle={styles.panelScrollContent}
       showsVerticalScrollIndicator={false} bounces={false}>
@@ -2095,27 +2284,69 @@ function BottomPanel({ item, t, onClose }: { item: InventoryItem; t: Texts; onCl
         </TouchableOpacity>
       </View>
 
-      {/* Personal Rating */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 20 }}>
+      {/* Personal Rating (Interactive) */}
+      <Text style={{ fontSize: 10, fontWeight: '800', color: C.textDim, letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 6 }}>
+        {lang === 'ko' ? '개인 평점' : 'MY RATING'}
+      </Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 16 }}>
         {[1,2,3,4,5].map(i => (
-          <Text key={i} style={{ fontSize: 24, color: i <= rating ? C.accent : C.border }}>★</Text>
+          <TouchableOpacity key={i} onPress={() => updateInventoryItem(item.id, { myRating: i === rating ? undefined : i })} style={{ padding: 2 }}>
+            <Text style={{ fontSize: 26, color: i <= rating ? C.accent : C.border }}>★</Text>
+          </TouchableOpacity>
         ))}
         {rating > 0 && (
           <Text style={{ fontSize: 13, color: C.textDim, marginLeft: 6, fontWeight: '600' }}>{rating}.0 / 5</Text>
         )}
       </View>
 
-      {/* Personal Notes */}
-      {item.myNote != null && (
-        <View style={{ backgroundColor: C.surfaceHi, borderRadius: 14, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: C.border }}>
-          <Text style={{ fontSize: 10, fontWeight: '800', color: C.primary, letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 8 }}>
-            {t.myNotes}
-          </Text>
-          <Text style={{ fontSize: 14, color: C.text, lineHeight: 21, fontStyle: 'italic' }}>
-            "{item.myNote[lang]}"
-          </Text>
-        </View>
-      )}
+      {/* Quantity Selector Chips (Interactive) */}
+      <Text style={{ fontSize: 10, fontWeight: '800', color: C.textDim, letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 8 }}>
+        {lang === 'ko' ? '남은 용량' : 'QUANTITY'}
+      </Text>
+      <View style={{ flexDirection: 'row', gap: 6, marginBottom: 18 }}>
+        {(['full', 'high', 'medium', 'low'] as Qty[]).map(q => {
+          const active = item.quantity === q;
+          const qLbl = lang === 'ko'
+            ? (q === 'full' ? '가득' : q === 'high' ? '많음' : q === 'medium' ? '보통' : '적음')
+            : q.toUpperCase();
+          return (
+            <TouchableOpacity
+              key={q}
+              onPress={() => updateInventoryItem(item.id, { quantity: q })}
+              style={{
+                flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center',
+                backgroundColor: active ? C.primary : C.surfaceHi,
+                borderWidth: 1, borderColor: active ? C.primary : C.border,
+              }}
+            >
+              <Text style={{ fontSize: 10, fontWeight: '700', color: active ? C.bg : C.textDim }}>{qLbl}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* Personal Notes (Interactive Editor) */}
+      <View style={{ backgroundColor: C.surfaceHi, borderRadius: 14, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: C.border }}>
+        <Text style={{ fontSize: 10, fontWeight: '800', color: C.primary, letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 8 }}>
+          {t.myNotes}
+        </Text>
+        <TextInput
+          style={{ fontSize: 14, color: C.text, lineHeight: 21, fontStyle: 'italic', paddingVertical: 4 }}
+          placeholder={lang === 'ko' ? '맛에 대한 감상을 여기에 적어보세요...' : 'Enter tasting notes here...'}
+          placeholderTextColor={C.textDim}
+          multiline
+          value={item.myNote ? item.myNote[lang] : ''}
+          onChangeText={(txt) => {
+            const existingNote = item.myNote || { en: '', ko: '' };
+            updateInventoryItem(item.id, {
+              myNote: {
+                ...existingNote,
+                [lang]: txt,
+              }
+            });
+          }}
+        />
+      </View>
 
       {/* Record Info */}
       {hasInfo && (
@@ -2146,6 +2377,41 @@ function BottomPanel({ item, t, onClose }: { item: InventoryItem; t: Texts; onCl
         {t.flavorProfile}
       </Text>
       <RadarChart profile={item.profile} labels={t.radarLabels} size={196} />
+
+      {/* Remove from Cabinet Button */}
+      <TouchableOpacity
+        onPress={() => {
+          Alert.alert(
+            lang === 'ko' ? '술병 제거' : 'Remove Bottle',
+            lang === 'ko' ? `정말 진열장에서 ${item.name}을(를) 치우시겠습니까?` : `Are you sure you want to remove ${item.name} from your bar cabinet?`,
+            [
+              { text: lang === 'ko' ? '취소' : 'Cancel', style: 'cancel' },
+              {
+                text: lang === 'ko' ? '치우기' : 'Remove',
+                style: 'destructive',
+                onPress: () => {
+                  removeInventoryItem(item.id);
+                  onClose();
+                }
+              }
+            ]
+          );
+        }}
+        style={{
+          backgroundColor: 'rgba(235,87,87,0.08)',
+          borderWidth: 1,
+          borderColor: 'rgba(235,87,87,0.35)',
+          borderRadius: 12,
+          paddingVertical: 12,
+          alignItems: 'center',
+          marginTop: 24,
+          marginBottom: 10,
+        }}
+      >
+        <Text style={{ color: '#eb5757', fontSize: 13, fontWeight: '700' }}>
+          {lang === 'ko' ? '진열장에서 치우기' : 'Remove from Bar'}
+        </Text>
+      </TouchableOpacity>
     </ScrollView>
   );
 }
@@ -2158,8 +2424,44 @@ function BottomPanel({ item, t, onClose }: { item: InventoryItem; t: Texts; onCl
 // ─────────────────────────────────────────────────────────────────
 function calcFlavorSim(a: FlavorP, b: FlavorP): number {
   const keys: (keyof FlavorP)[] = ['sweet', 'sour', 'bitter', 'body', 'aroma'];
-  const diff = keys.reduce((sum, k) => sum + Math.abs(a[k] - b[k]), 0);
-  return Math.max(0, Math.round(100 - (diff / (keys.length * 4)) * 100));
+  
+  // 1. Cosine Similarity (70%)
+  let dotProduct = 0;
+  let normA = 0;
+  let normB = 0;
+  keys.forEach(k => {
+    dotProduct += a[k] * b[k];
+    normA += a[k] * a[k];
+    normB += b[k] * b[k];
+  });
+  const cosineSim = (normA > 0 && normB > 0) ? dotProduct / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
+  
+  // 2. Manhattan Similarity (30%)
+  const manhattanDist = keys.reduce((sum, k) => sum + Math.abs(a[k] - b[k]), 0);
+  const manhattanSim = Math.max(0, 1 - manhattanDist / 25);
+  
+  const score = Math.round((0.7 * cosineSim + 0.3 * manhattanSim) * 100);
+  return Math.min(100, Math.max(0, score));
+}
+
+function generateTastingNote(p: FlavorP, lang: 'ko' | 'en'): string {
+  if (lang === 'ko') {
+    const sweetWord = p.sweet <= 1 ? '매우 드라이하고' : p.sweet <= 3 ? '은은한 단맛과' : '묵직한 달콤함이 도드라지며,';
+    const sourWord = p.sour <= 1 ? '산미가 낮아 부드러운 느낌을 줍니다.' : p.sour <= 3 ? '적당히 싱그러운 산미가 균형을 이루고,' : '짜릿하고 상큼한 시트러스 톤이 강렬하게 피어납니다.';
+    const bitterWord = p.bitter <= 1 ? '' : p.bitter <= 3 ? '끝맛에 약한 쌉싸름함이 복합성을 더하고,' : '드라이하고 씁쓸한 풍미가 묵직하게 가라앉혀 줍니다.';
+    const bodyWord = p.body <= 2 ? '가볍고 청량하게 즐기기 좋으며,' : '입안 가득 차는 바디감이 고급스럽고,';
+    const aromaWord = p.aroma <= 2 ? '깔끔한 피니시를 선사합니다.' : '다채로운 아로마 향이 코끝에 기분 좋게 맴돕니다.';
+
+    return [sweetWord, sourWord, bitterWord, bodyWord, aromaWord].filter(Boolean).join(' ');
+  } else {
+    const sweetWord = p.sweet <= 1 ? 'Very dry on the palate,' : p.sweet <= 3 ? 'With a subtle sweetness' : 'Marked by a bold and heavy sweetness,';
+    const sourWord = p.sour <= 1 ? 'offering a low-acid smooth finish.' : p.sour <= 3 ? 'balanced by a pleasant, refreshing acidity,' : 'with a sharp and vibrant citrus punch.';
+    const bitterWord = p.bitter <= 1 ? '' : p.bitter <= 3 ? 'A touch of bitterness adds complexity at the end,' : 'A strong, herbal bitterness anchors the drink deeply.';
+    const bodyWord = p.body <= 2 ? 'It carries a light and crisp body,' : 'Boasting a rich, full-bodied texture,';
+    const aromaWord = p.aroma <= 2 ? 'leaving a clean finish.' : 'accompanied by a highly aromatic bouquet.';
+
+    return [sweetWord, sourWord, bitterWord, bodyWord, aromaWord].filter(Boolean).join(' ');
+  }
 }
 
 function genFlavorTags(p: FlavorP, lang: Lang): string[] {
@@ -2281,21 +2583,405 @@ function AtmosphereCard({ hour, lang, onBarMode, isActive }: {
   );
 }
 
+function AddSpiritModal({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+  const { lang, addInventoryItem } = useAppStore();
+  const C = useColors();
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [ingredients, setIngredients] = useState<string[]>([]);
+  const [filtered, setFiltered] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const [selectedApiName, setSelectedApiName] = useState<string | null>(null);
+  const [brand, setBrand] = useState('');
+  const [abv, setAbv] = useState('');
+  const [quantity, setQuantity] = useState<Qty>('full');
+  const [rating, setRating] = useState<number>(0);
+  const [noteEn, setNoteEn] = useState('');
+  const [noteKo, setNoteKo] = useState('');
+
+  // Flavor Profile Slider States
+  const [sweet, setSweet] = useState(2);
+  const [sour, setSour] = useState(1);
+  const [bitter, setBitter] = useState(2);
+  const [body, setBody] = useState(3);
+  const [aroma, setAroma] = useState(3);
+
+  // Fetch ingredients from TheCocktailDB API
+  useEffect(() => {
+    if (!visible) return;
+    
+    // Reset state when modal opens
+    setSearchQuery('');
+    setSelectedApiName(null);
+    setBrand('');
+    setAbv('');
+    setQuantity('full');
+    setRating(0);
+    setNoteEn('');
+    setNoteKo('');
+    setSweet(2); setSour(1); setBitter(2); setBody(3); setAroma(3);
+
+    const loadIngredients = async () => {
+      setLoading(true);
+      try {
+        const res = await fetch('https://www.thecocktaildb.com/api/json/v1/1/list.php?i=list');
+        const json = await res.json();
+        if (json && json.drinks) {
+          const list = json.drinks.map((d: any) => d.strIngredient1).sort();
+          setIngredients(list);
+          setFiltered(list.slice(0, 30)); // initial list
+        }
+      } catch (err) {
+        // Fallback popular list if API fails
+        const fallback = [
+          'Bourbon', 'Gin', 'Vodka', 'Campari', 'Amaretto', 'Scotch', 'Tequila', 'Cognac',
+          'Rum', 'Dark Rum', 'Light Rum', 'Spiced Rum', 'Triple Sec', 'Kahlua', 'Sweet Vermouth',
+          'Dry Vermouth', 'Cointreau', 'Brandy', 'Baileys Irish Cream', 'Absinthe', 'Glayva'
+        ].sort();
+        setIngredients(fallback);
+        setFiltered(fallback);
+      } finally {
+        setLoading(false);
+      }
+    };
+    loadIngredients();
+  }, [visible]);
+
+  // Filter list when query changes
+  useEffect(() => {
+    if (searchQuery.trim() === '') {
+      setFiltered(ingredients.slice(0, 30));
+    } else {
+      const match = ingredients.filter(i =>
+        i.toLowerCase().includes(searchQuery.toLowerCase())
+      );
+      setFiltered(match.slice(0, 30));
+    }
+  }, [searchQuery, ingredients]);
+
+  // Guess spirit category and default flavors based on name
+  const selectIngredient = (name: string) => {
+    setSelectedApiName(name);
+    setSearchQuery(name);
+    
+    // Auto-guess spirit type
+    const lower = name.toLowerCase();
+    let defProfile = { sweet: 2, sour: 1, bitter: 2, body: 3, aroma: 3 };
+
+    if (lower.includes('whiskey') || lower.includes('bourbon') || lower.includes('scotch') || lower.includes('rye')) {
+      defProfile = { sweet: 3, sour: 0, bitter: 2, body: 4, aroma: 5 };
+    } else if (lower.includes('gin')) {
+      defProfile = { sweet: 1, sour: 1, bitter: 2, body: 2, aroma: 5 };
+    } else if (lower.includes('vodka')) {
+      defProfile = { sweet: 1, sour: 0, bitter: 1, body: 2, aroma: 1 };
+    } else if (lower.includes('rum')) {
+      defProfile = { sweet: 3, sour: 0, bitter: 1, body: 3, aroma: 4 };
+    } else if (lower.includes('tequila') || lower.includes('mezcal')) {
+      defProfile = { sweet: 2, sour: 2, bitter: 1, body: 3, aroma: 4 };
+    } else if (lower.includes('brandy') || lower.includes('cognac')) {
+      defProfile = { sweet: 3, sour: 1, bitter: 2, body: 4, aroma: 5 };
+    } else if (lower.includes('campari')) {
+      defProfile = { sweet: 2, sour: 1, bitter: 5, body: 3, aroma: 4 };
+    } else if (lower.includes('amaretto')) {
+      defProfile = { sweet: 5, sour: 0, bitter: 2, body: 3, aroma: 5 };
+    }
+
+    setSweet(defProfile.sweet);
+    setSour(defProfile.sour);
+    setBitter(defProfile.bitter);
+    setBody(defProfile.body);
+    setAroma(defProfile.aroma);
+  };
+
+  const handleConfirm = () => {
+    if (!selectedApiName) {
+      Alert.alert(lang === 'ko' ? '오류' : 'Error', lang === 'ko' ? '주류 아카이브에서 주류를 골라주세요.' : 'Please select a spirit from the archive.');
+      return;
+    }
+
+    // Auto-guess spirit category again
+    const lower = selectedApiName.toLowerCase();
+    let type: SpiritT = 'other';
+    if (lower.includes('whiskey') || lower.includes('bourbon') || lower.includes('scotch') || lower.includes('rye')) type = 'whiskey';
+    else if (lower.includes('gin')) type = 'gin';
+    else if (lower.includes('vodka')) type = 'vodka';
+    else if (lower.includes('rum')) type = 'rum';
+    else if (lower.includes('tequila') || lower.includes('mezcal')) type = 'tequila';
+    else if (lower.includes('brandy') || lower.includes('cognac')) type = 'brandy';
+    else if (lower.includes('campari')) type = 'campari';
+    else if (lower.includes('amaretto')) type = 'amaretto';
+
+    const cleanAbv = parseFloat(abv) || 40;
+
+    const newSpirit: InventoryItem = {
+      id: `ss_custom_${Date.now()}`,
+      name: selectedApiName,
+      apiName: selectedApiName,
+      spiritType: type,
+      brand: brand.trim() || selectedApiName,
+      abv: cleanAbv,
+      quantity,
+      profile: { sweet, sour, bitter, body, aroma },
+      desc: {
+        en: `Custom added ${selectedApiName} from online archive.`,
+        ko: `온라인 아카이브에서 직접 추가한 ${selectedApiName}입니다.`,
+      },
+      myRating: rating > 0 ? rating : undefined,
+      purchaseDate: new Date().toLocaleDateString(lang === 'ko' ? 'ko-KR' : 'en-US', { year: 'numeric', month: '2-digit', day: '2-digit' }),
+      openedDate: new Date().toLocaleDateString(lang === 'ko' ? 'ko-KR' : 'en-US', { year: 'numeric', month: '2-digit', day: '2-digit' }),
+      myNote: (noteEn.trim() || noteKo.trim()) ? {
+        en: noteEn.trim() || noteKo.trim(),
+        ko: noteKo.trim() || noteEn.trim(),
+      } : undefined,
+    };
+
+    addInventoryItem(newSpirit);
+    onClose();
+  };
+
+  return (
+    <Modal visible={visible} animationType="slide" transparent>
+      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' }}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ height: '88%', backgroundColor: C.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden', borderWidth: 1, borderColor: C.border }}>
+          <View style={{ height: 4, width: 40, borderRadius: 2, backgroundColor: C.border, alignSelf: 'center', marginTop: 10, marginBottom: 12 }} />
+          
+          {/* Header */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, marginBottom: 16 }}>
+            <Text style={{ fontSize: 18, fontWeight: '800', color: C.text }}>
+              {lang === 'ko' ? '새 주류 추가' : 'Add New Spirit'}
+            </Text>
+            <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
+              <Text style={{ color: C.textDim, fontSize: 13, fontWeight: '700' }}>
+                {lang === 'ko' ? '취소' : 'Cancel'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+            {/* Search Input */}
+            <Text style={{ fontSize: 11, fontWeight: '700', color: C.textDim, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8 }}>
+              {lang === 'ko' ? '온라인 아카이브 검색' : 'SEARCH ONLINE ARCHIVE'}
+            </Text>
+            <TextInput
+              style={{ backgroundColor: C.bg, color: C.text, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: C.border, fontSize: 14 }}
+              placeholder={lang === 'ko' ? '예: Gin, Rum, Vermouth...' : 'e.g. Gin, Rum, Vermouth...'}
+              placeholderTextColor={C.textDim}
+              value={searchQuery}
+              onChangeText={(txt) => {
+                setSearchQuery(txt);
+                if (selectedApiName && txt !== selectedApiName) {
+                  setSelectedApiName(null);
+                }
+              }}
+            />
+
+            {/* Suggestions list */}
+            {!selectedApiName && (
+              <View style={{ maxHeight: 150, backgroundColor: C.surfaceHi, borderRadius: 10, marginTop: 4, borderWidth: 1, borderColor: C.border, overflow: 'hidden' }}>
+                {loading ? (
+                  <ActivityIndicator style={{ padding: 16 }} color={C.primary} />
+                ) : filtered.length === 0 ? (
+                  <Text style={{ padding: 14, color: C.textDim, fontSize: 13, textAlign: 'center' }}>
+                    {lang === 'ko' ? '검색 결과가 없습니다.' : 'No ingredients found.'}
+                  </Text>
+                ) : (
+                  <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                    {filtered.map(item => (
+                      <TouchableOpacity
+                        key={item}
+                        onPress={() => selectIngredient(item)}
+                        style={{ paddingVertical: 12, paddingHorizontal: 16, borderBottomWidth: 1, borderBottomColor: C.border }}
+                      >
+                        <Text style={{ color: C.text, fontSize: 14 }}>{item}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                )}
+              </View>
+            )}
+
+            {/* Selected Preview & Brand/ABV inputs */}
+            {selectedApiName && (
+              <View style={{ marginTop: 20 }}>
+                {/* Visual bottle preview */}
+                <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center', backgroundColor: C.surfaceHi, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: C.border, marginBottom: 18 }}>
+                  <View style={{ width: 64, height: 84, backgroundColor: C.bg, borderRadius: 10, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderWidth: 1, borderColor: C.border }}>
+                    <Image
+                      source={{ uri: `https://www.thecocktaildb.com/images/ingredients/${selectedApiName}-Medium.png` }}
+                      style={{ width: 50, height: 74 }}
+                      resizeMode="contain"
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: C.primary, letterSpacing: 0.8 }}>ONLINE DB SELECT</Text>
+                    <Text style={{ fontSize: 18, fontWeight: '800', color: C.text, marginTop: 2 }}>{selectedApiName}</Text>
+                    <Text style={{ fontSize: 11, color: C.textDim, marginTop: 4 }}>
+                      {lang === 'ko' ? '선반에 진열될 고유 그래픽 이미지입니다.' : 'This image will be displayed on your shelf.'}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* Brand & ABV inputs */}
+                <View style={{ flexDirection: 'row', gap: 10, marginBottom: 16 }}>
+                  <View style={{ flex: 2 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: C.textDim, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>
+                      {lang === 'ko' ? '브랜드명' : 'BRAND NAME'}
+                    </Text>
+                    <TextInput
+                      style={{ backgroundColor: C.bg, color: C.text, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: C.border, fontSize: 14 }}
+                      placeholder={lang === 'ko' ? '예: Hendrick\'s' : 'e.g. Hendrick\'s'}
+                      placeholderTextColor={C.textDim}
+                      value={brand}
+                      onChangeText={setBrand}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: C.textDim, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>
+                      {lang === 'ko' ? '도수 (ABV %)' : 'ABV (%)'}
+                    </Text>
+                    <TextInput
+                      style={{ backgroundColor: C.bg, color: C.text, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: C.border, fontSize: 14 }}
+                      placeholder="40"
+                      keyboardType="numeric"
+                      placeholderTextColor={C.textDim}
+                      value={abv}
+                      onChangeText={setAbv}
+                    />
+                  </View>
+                </View>
+
+                {/* Quantity Chips */}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: C.textDim, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8 }}>
+                  {lang === 'ko' ? '남은 용량' : 'QUANTITY'}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 18 }}>
+                  {(['full', 'high', 'medium', 'low'] as Qty[]).map(q => {
+                    const active = quantity === q;
+                    const qLbl = lang === 'ko'
+                      ? (q === 'full' ? '가득' : q === 'high' ? '많음' : q === 'medium' ? '보통' : '적음')
+                      : q.toUpperCase();
+                    return (
+                      <TouchableOpacity
+                        key={q}
+                        onPress={() => setQuantity(q)}
+                        style={{
+                          flex: 1, paddingVertical: 9, borderRadius: 8, alignItems: 'center',
+                          backgroundColor: active ? C.primary : C.surfaceHi,
+                          borderWidth: 1, borderColor: active ? C.primary : C.border,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: active ? C.bg : C.textDim }}>{qLbl}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {/* Star rating selector */}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: C.textDim, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>
+                  {lang === 'ko' ? '개인 평점' : 'MY RATING'}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginBottom: 18 }}>
+                  {[1,2,3,4,5].map(star => (
+                    <TouchableOpacity key={star} onPress={() => setRating(star === rating ? 0 : star)} style={{ padding: 4 }}>
+                      <Text style={{ fontSize: 26, color: star <= rating ? C.accent : C.border }}>★</Text>
+                    </TouchableOpacity>
+                  ))}
+                  {rating > 0 && <Text style={{ fontSize: 13, color: C.textDim, alignSelf: 'center', marginLeft: 8, fontWeight: '700' }}>{rating}.0</Text>}
+                </View>
+
+                {/* Personal Tasting Notes */}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: C.textDim, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>
+                  {lang === 'ko' ? '시음 노트 (한글)' : 'TASTING NOTES (KOREAN)'}
+                </Text>
+                <TextInput
+                  style={{ backgroundColor: C.bg, color: C.text, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: C.border, fontSize: 13, minHeight: 60, marginBottom: 12 }}
+                  placeholder={lang === 'ko' ? '맛에 대한 느낌을 한글로 적어보세요' : 'Tasting notes in Korean'}
+                  placeholderTextColor={C.textDim}
+                  multiline
+                  value={noteKo}
+                  onChangeText={setNoteKo}
+                />
+
+                <Text style={{ fontSize: 11, fontWeight: '700', color: C.textDim, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>
+                  {lang === 'ko' ? '시음 노트 (영문 - 선택)' : 'TASTING NOTES (ENGLISH - OPTIONAL)'}
+                </Text>
+                <TextInput
+                  style={{ backgroundColor: C.bg, color: C.text, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: C.border, fontSize: 13, minHeight: 60, marginBottom: 20 }}
+                  placeholder="Notes in English"
+                  placeholderTextColor={C.textDim}
+                  multiline
+                  value={noteEn}
+                  onChangeText={setNoteEn}
+                />
+
+                {/* Custom Taste sliders */}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: C.textDim, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 12 }}>
+                  {lang === 'ko' ? '상세 맛 프로필 조정' : 'FLAVOR PROFILE ADJUSTMENT'}
+                </Text>
+                {([
+                  { key: 'sweet', label: '단맛 / Sweet', val: sweet, setVal: setSweet },
+                  { key: 'sour', label: '신맛 / Sour', val: sour, setVal: setSour },
+                  { key: 'bitter', label: '쓴맛 / Bitter', val: bitter, setVal: setBitter },
+                  { key: 'body', label: '바디감 / Body', val: body, setVal: setBody },
+                  { key: 'aroma', label: '향 / Aroma', val: aroma, setVal: setAroma },
+                ] as const).map(slider => (
+                  <View key={slider.key} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                    <Text style={{ width: 84, fontSize: 11, fontWeight: '600', color: C.textDim }}>{slider.label}</Text>
+                    <TouchableOpacity onPress={() => slider.setVal(prev => Math.max(0, prev - 1))} style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: C.surfaceHi, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' }}>
+                      <Text style={{ fontSize: 13, color: C.textDim }}>−</Text>
+                    </TouchableOpacity>
+                    <View style={{ flex: 1, flexDirection: 'row', gap: 4 }}>
+                      {[1,2,3,4,5].map(lv => (
+                        <View key={lv} style={{ flex: 1, height: 6, borderRadius: 3, backgroundColor: lv <= slider.val ? C.primary : C.surfaceHi }} />
+                      ))}
+                    </View>
+                    <TouchableOpacity onPress={() => slider.setVal(prev => Math.min(5, prev + 1))} style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: C.surfaceHi, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' }}>
+                      <Text style={{ fontSize: 13, color: C.primary }}>+</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+
+                {/* Add Button */}
+                <TouchableOpacity
+                  onPress={handleConfirm}
+                  style={{
+                    backgroundColor: C.text, paddingVertical: 14, borderRadius: 12, alignItems: 'center', marginTop: 28,
+                    shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.2, shadowRadius: 6, elevation: 3,
+                  }}
+                >
+                  <Text style={{ color: C.bg, fontSize: 15, fontWeight: '800' }}>
+                    {lang === 'ko' ? '진열장에 술병 추가하기' : 'Add Bottle to Cabinet'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </View>
+    </Modal>
+  );
+}
+
 function HomeScreen() {
-  const { lang, theme, toggleTheme, setHomeCabH, setHomeCabTop, barModeVisible, setBarModeVisible, bgmPlaying, bgmMoodIdx } = useAppStore();
+  const {
+    lang, theme, toggleTheme, setHomeCabH, setHomeCabTop,
+    barModeVisible, setBarModeVisible, bgmPlaying, bgmMoodIdx,
+    inventoryItems, shelf0Ids, shelf1Ids
+  } = useAppStore();
   const styles = useStyles();
   const t      = TEXTS[lang];
 
-  const [focusedItem, setFocusedItem] = useState<InventoryItem | null>(null);
+  const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [cabH,        setCabH]        = useState(0);
   const [draggingId,  setDraggingId]  = useState<string | null>(null);
   const [headerH,     setHeaderH]     = useState(0);
+  const [addModalVisible, setAddModalVisible] = useState(false);
 
-  // Shelf order (IDs only; allows drag-to-reorder within each shelf)
-  const shelf0IdsRef = useRef(INVENTORY.slice(0, 4).map(it => it.id));
-  const shelf1IdsRef = useRef(INVENTORY.slice(4).map(it => it.id));
-  const [shelf0Ids, setShelf0Ids] = useState(shelf0IdsRef.current);
-  const [shelf1Ids, setShelf1Ids] = useState(shelf1IdsRef.current);
+  const focusedItem = useMemo(
+    () => inventoryItems.find(it => it.id === focusedItemId) ?? null,
+    [focusedItemId, inventoryItems],
+  );
 
   const cabAreaRef  = useRef<View>(null);
   const panelAnim   = useRef(new Animated.Value(PANEL_H)).current;
@@ -2307,12 +2993,12 @@ function HomeScreen() {
   const isDark      = useIsDark();
 
   const shelf0 = useMemo(
-    () => shelf0Ids.map(id => INVENTORY.find(it => it.id === id)).filter((it): it is InventoryItem => it != null),
-    [shelf0Ids],
+    () => shelf0Ids.map(id => inventoryItems.find(it => it.id === id)).filter((it): it is InventoryItem => it != null),
+    [shelf0Ids, inventoryItems],
   );
   const shelf1 = useMemo(
-    () => shelf1Ids.map(id => INVENTORY.find(it => it.id === id)).filter((it): it is InventoryItem => it != null),
-    [shelf1Ids],
+    () => shelf1Ids.map(id => inventoryItems.find(it => it.id === id)).filter((it): it is InventoryItem => it != null),
+    [shelf1Ids, inventoryItems],
   );
 
   const onCabLayout = useCallback((e: LayoutChangeEvent) => {
@@ -2327,13 +3013,13 @@ function HomeScreen() {
   }, [setHomeCabH, setHomeCabTop]);
 
   const openPanel = useCallback((item: InventoryItem) => {
-    setFocusedItem(item);
+    setFocusedItemId(item.id);
     Animated.spring(panelAnim, { toValue: 0, useNativeDriver: true, friction: 12, tension: 90 }).start();
   }, [panelAnim]);
 
   const closePanel = useCallback(() => {
     Animated.spring(panelAnim, { toValue: PANEL_H, useNativeDriver: true, friction: 10, tension: 80 })
-      .start(() => setFocusedItem(null));
+      .start(() => setFocusedItemId(null));
   }, [panelAnim]);
 
   const onDragStart = useCallback((id: string) => setDraggingId(id), []);
@@ -2351,14 +3037,11 @@ function HomeScreen() {
       next.splice(nIdx, 0, id);
       return next;
     };
-    if (shelf0IdsRef.current.includes(id)) {
-      const next = reorder(shelf0IdsRef.current);
-      shelf0IdsRef.current = next;
-      setShelf0Ids(next);
-    } else if (shelf1IdsRef.current.includes(id)) {
-      const next = reorder(shelf1IdsRef.current);
-      shelf1IdsRef.current = next;
-      setShelf1Ids(next);
+    const { shelf0Ids: s0, shelf1Ids: s1, setShelf0Ids: setS0, setShelf1Ids: setS1 } = useAppStore.getState();
+    if (s0.includes(id)) {
+      setS0(reorder(s0));
+    } else if (s1.includes(id)) {
+      setS1(reorder(s1));
     }
   }, []);
 
@@ -2377,7 +3060,7 @@ function HomeScreen() {
             </TouchableOpacity>
           </View>
         </View>
-        <Text style={styles.homeCount}>{t.barCount(INVENTORY.length)}</Text>
+        <Text style={styles.homeCount}>{t.barCount(inventoryItems.length)}</Text>
         {focusedItem == null && <Text style={styles.homeTap}>{t.tapHint}</Text>}
         {focusedItem == null && (
           <AtmosphereCard hour={hour} lang={lang} isActive={barModeVisible} onBarMode={() => setBarModeVisible(!barModeVisible)} />
@@ -2469,6 +3152,39 @@ function HomeScreen() {
       <Animated.View style={[styles.panel, { transform: [{ translateY: panelAnim }] }]}>
         {focusedItem != null && <BottomPanel item={focusedItem} t={t} onClose={closePanel} />}
       </Animated.View>
+      {/* Floating Action Button for Adding Spirit */}
+      {focusedItem == null && (
+        <TouchableOpacity
+          onPress={() => setAddModalVisible(true)}
+          style={{
+            position: 'absolute',
+            bottom: 96,
+            right: 22,
+            zIndex: 10,
+            backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)',
+            borderWidth: 1.5,
+            borderColor: isDark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.12)',
+            borderRadius: 22,
+            paddingHorizontal: 16,
+            paddingVertical: 10,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            shadowColor: '#000',
+            shadowOffset: { width: 0, height: 4 },
+            shadowOpacity: isDark ? 0.35 : 0.08,
+            shadowRadius: 8,
+            elevation: 5,
+          }}
+        >
+          <Text style={{ fontSize: 18, color: C.text, fontWeight: '700', lineHeight: 18 }}>+</Text>
+          <Text style={{ fontSize: 13, color: C.text, fontWeight: '700', letterSpacing: 0.3 }}>
+            {lang === 'ko' ? '술병 추가' : 'Add Spirit'}
+          </Text>
+        </TouchableOpacity>
+      )}
+
+      <AddSpiritModal visible={addModalVisible} onClose={() => setAddModalVisible(false)} />
     </View>
   );
 }
@@ -2636,98 +3352,132 @@ function BottleSvg({ ingredient, isSelected }: { ingredient: MixIngredient; isSe
   );
 }
 
-function DraggableIngredient({ ingredient, originX, originY, lang, isSelected, onDrop }: {
-  ingredient: MixIngredient;
-  originX: number;
-  originY: number;
-  lang: 'en' | 'ko';
-  isSelected: boolean;
-  onDrop: (ing: MixIngredient) => void;
-}) {
-  const pan = useRef(new Animated.ValueXY()).current;
 
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder:  () => true,
-      onPanResponderGrant: () => {
-        pan.stopAnimation();
-        pan.setValue({ x: 0, y: 0 });
-      },
-      onPanResponderMove: Animated.event(
-        [null, { dx: pan.x, dy: pan.y }],
-        { useNativeDriver: false },
-      ),
-      onPanResponderRelease: (_evt, gs) => {
-        const tapped  = Math.abs(gs.dx) < 6 && Math.abs(gs.dy) < 6;
-        const dropped = gs.dy > 90;
-        if (tapped || dropped) onDrop(ingredient);
-        Animated.spring(pan, { toValue: { x: 0, y: 0 }, useNativeDriver: false }).start();
-      },
-    }),
-  ).current;
 
-  return (
-    <Animated.View
-      {...panResponder.panHandlers}
-      style={{
-        position: 'absolute',
-        left: originX - 23,
-        top:  originY - 27,
-        width: 46,
-        alignItems: 'center',
-        transform: [{ translateX: pan.x }, { translateY: pan.y }],
-        zIndex: 10,
-        opacity: isSelected ? 1 : 0.80,
-      }}
-    >
-      <BottleSvg ingredient={ingredient} isSelected={isSelected} />
-      <Text style={{
-        fontSize: 7, color: 'rgba(255,255,255,0.65)', fontWeight: '600',
-        marginTop: 2, textAlign: 'center', width: 46,
-      }} numberOfLines={1}>
-        {lang === 'ko' ? ingredient.nameKo : ingredient.name.split(' ')[0]}
-      </Text>
-    </Animated.View>
-  );
+interface GlassEnvelope {
+  minParts: number;
+  maxParts: number;
+  minAbv: number;
+  maxAbv: number;
 }
+const GLASS_ENVELOPES: Record<GlassType, GlassEnvelope> = {
+  rocks:    { minParts: 4,  maxParts: 6,  minAbv: 25, maxAbv: 35 },
+  highball: { minParts: 10, maxParts: 12, minAbv: 8,  maxAbv: 15 },
+  martini:  { minParts: 5,  maxParts: 6,  minAbv: 25, maxAbv: 32 },
+  shot:     { minParts: 2,  maxParts: 3,  minAbv: 35, maxAbv: 50 }
+};
 
-function MixSimulator({ selected, lang, onAdd, onReset }: {
+function MixSimulator({ selected, lang, onReset, onStageChange, onSaveRecipe }: {
   selected: MixIngredient[];
   lang: 'en' | 'ko';
-  onAdd: (ing: MixIngredient) => void;
   onReset: () => void;
+  onStageChange?: (stage: SimStage) => void;
+  onSaveRecipe?: (glass: GlassType, ice: number) => void;
 }) {
   const isDark = useIsDark();
+  const { selections, addPart, removePart, iceCount, setIceCount, glassType, setGlassType } = useMixStore();
   const [stage,     setStage]     = useState<SimStage>('select');
-  const [glassType, setGlassType] = useState<GlassType>('rocks');
-  const [iceCount,  setIceCount]  = useState(0);
   const [mixProg,   setMixProg]   = useState(0);
   const mixTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    onStageChange?.(stage);
+  }, [stage, onStageChange]);
 
   const SIM_H     = 480;
   const W         = SCREEN_W;
   const CX        = W / 2;
   const SHELF_Y   = 152;
-  const BOTTLE_CY = 127;  // base of 54px SVG lands exactly on shelf (127-27+54=154≈152)
 
   const gs  = GLASS_SPECS[glassType];
   const { GT, GB, WT, WB } = gs;
   const LB  = GB - 5;
-  const LH  = (LB - GT - 16) / 5;
+
+  const envelope = GLASS_ENVELOPES[glassType];
+  const maxParts = envelope.maxParts;
+
+  const totalParts = selections.reduce((a, b) => a + b.parts, 0);
+  const totalLiquidHeight = LB - GT - 16;
+  const liquidTopY = totalParts > 0
+    ? Math.max(GT + 8, LB - (Math.min(maxParts, totalParts) / maxParts) * totalLiquidHeight)
+    : LB;
 
   const hwY   = (y: number) => WB + (WT - WB) * (GB - y) / (GB - GT);
   const lPath = (yT: number, yB: number) => {
     const hw1 = hwY(yT), hw2 = hwY(yB);
     return `M ${CX-hw1} ${yT} L ${CX+hw1} ${yT} L ${CX+hw2} ${yB} L ${CX-hw2} ${yB} Z`;
   };
-  const liquidTopY = selected.length > 0
-    ? Math.max(GT + 8, LB - selected.length * LH) : LB;
 
-  const bottlePositions = MIX_INGREDIENTS.map((_, i) => ({
-    x: Math.round(W * (i + 0.5) / MIX_INGREDIENTS.length),
-    y: BOTTLE_CY,
-  }));
+  const { currentAbv, sugarAcidRatio, balanceText, coachHint } = useMemo(() => {
+    let sumParts = 0;
+    let sumAbv = 0;
+    let sumSugar = 0;
+    let sumAcid = 0;
+    
+    selections.forEach(sel => {
+      const ing = selected.find(x => x.id === sel.ingredientId);
+      if (ing) {
+        sumParts += sel.parts;
+        sumAbv += sel.parts * ing.abv;
+        sumSugar += sel.parts * ing.sugar;
+        sumAcid += sel.parts * ing.acid;
+      }
+    });
+
+    if (sumParts === 0) {
+      return {
+        currentAbv: 0,
+        sugarAcidRatio: 1,
+        balanceText: lang === 'ko' ? '재료 없음' : 'Empty',
+        coachHint: lang === 'ko' ? '선반의 술병을 눌러 잔에 따라주세요.' : 'Tap a bottle on the shelf to pour.'
+      };
+    }
+
+    const rawAbv = sumAbv / sumParts;
+    const dilutionFactor = 1 / (1 + iceCount * 0.08);
+    const finalAbv = rawAbv * dilutionFactor;
+
+    const avgSugar = sumSugar / sumParts;
+    const avgAcid = sumAcid / sumParts;
+    const ratio = avgAcid > 0 ? avgSugar / avgAcid : avgSugar;
+
+    let balKo = '보통';
+    let balEn = 'Medium';
+    let hintKo = '';
+    let hintEn = '';
+
+    if (ratio > 1.5) {
+      balKo = '단맛 과다';
+      balEn = 'Sweet Heavy';
+      hintKo = '단맛에 비해 산미가 부족합니다. 레몬/라임 주스를 더해보세요.';
+      hintEn = 'Too sweet. Try adding lemon or lime juice to balance it.';
+    } else if (ratio < 0.8) {
+      balKo = '신맛 과다';
+      balEn = 'Sour Heavy';
+      hintKo = '산미가 너무 강합니다. 시럽을 더해 단맛을 보강하세요.';
+      hintEn = 'Too sour. Add some syrup to balance the acidity.';
+    } else {
+      balKo = '완벽한 균형';
+      balEn = 'Perfect Balance';
+      hintKo = '단맛과 신맛의 밸런스가 아주 좋습니다!';
+      hintEn = 'Sweet and sour are in perfect harmony!';
+    }
+
+    if (finalAbv > envelope.maxAbv) {
+      hintKo = '도수가 매우 높습니다. 탄산수를 더해 길게 늘여보세요.';
+      hintEn = 'Alcohol is very strong. Pour some soda water to dilute.';
+    } else if (finalAbv < envelope.minAbv && sumParts >= envelope.minParts) {
+      hintKo = '칵테일이 조금 묽습니다. 베이스 술을 더 추가해보세요.';
+      hintEn = 'A bit light. Add more base spirit to boost the strength.';
+    }
+
+    return {
+      currentAbv: finalAbv,
+      sugarAcidRatio: ratio,
+      balanceText: lang === 'ko' ? balKo : balEn,
+      coachHint: lang === 'ko' ? hintKo : hintEn
+    };
+  }, [selections, selected, iceCount, glassType, lang, envelope]);
 
   const startMix = () => {
     if (mixProg >= 100) return;
@@ -2766,14 +3516,6 @@ function MixSimulator({ selected, lang, onAdd, onReset }: {
         style={{ position: 'absolute', top: 0, left: 0 }}>
         <SvgRect x={0} y={0} width={W} height={SIM_H} fill={isDark ? '#0b0a17' : '#141220'} />
 
-        {/* Back-shelf silhouettes (pour stage only) */}
-        {showShelf && ([CX-134, CX-82, CX+82, CX+134] as number[]).map((bx, i) => (
-          <Path key={i}
-            d={`M ${bx-6} 22 Q ${bx-4} 15 ${bx} 20 Q ${bx+4} 15 ${bx+6} 22 L ${bx+8} ${SHELF_Y-14} L ${bx-8} ${SHELF_Y-14} Z`}
-            fill="rgba(255,255,255,0.02)"
-          />
-        ))}
-
         {/* Shelf plank */}
         {showShelf && (
           <>
@@ -2797,14 +3539,28 @@ function MixSimulator({ selected, lang, onAdd, onReset }: {
         )}
 
         {/* Liquid layers */}
-        {showLiquid && selected.map((ing, i) => {
-          const yBot = Math.min(LB, LB - i * LH);
-          const yTop = Math.max(GT + 8, LB - (i + 1) * LH);
-          return <Path key={ing.id} d={lPath(yTop, yBot)} fill={ing.color} opacity={0.82} />;
-        })}
+        {showLiquid && (() => {
+          let accumulatedParts = 0;
+          return selections.map((sel) => {
+            const ing = selected.find(x => x.id === sel.ingredientId);
+            if (!ing) return null;
+            
+            const startParts = accumulatedParts;
+            const endParts = accumulatedParts + sel.parts;
+            accumulatedParts += sel.parts;
+            
+            const clampStart = Math.min(maxParts, startParts);
+            const clampEnd = Math.min(maxParts, endParts);
+            
+            const yBot = LB - (clampStart / maxParts) * totalLiquidHeight;
+            const yTop = LB - (clampEnd / maxParts) * totalLiquidHeight;
+            
+            return <Path key={sel.ingredientId} d={lPath(yTop, yBot)} fill={ing.color} opacity={0.82} />;
+          });
+        })()}
 
         {/* Liquid surface sheen */}
-        {showLiquid && selected.length > 0 && (
+        {showLiquid && totalParts > 0 && (
           <Line
             x1={CX - hwY(liquidTopY) + 6} y1={liquidTopY}
             x2={CX + hwY(liquidTopY) - 6} y2={liquidTopY}
@@ -2846,7 +3602,7 @@ function MixSimulator({ selected, lang, onAdd, onReset }: {
         )}
 
         {/* Drop-hint arrow */}
-        {stage === 'pour' && selected.length === 0 && (
+        {stage === 'pour' && totalParts === 0 && (
           <>
             <Line x1={CX} y1={GT-42} x2={CX} y2={GT-14}
               stroke="rgba(255,255,255,0.16)" strokeWidth={1.5} strokeDasharray="4 3" />
@@ -2887,7 +3643,7 @@ function MixSimulator({ selected, lang, onAdd, onReset }: {
               const tCX = 25;
               return (
                 <TouchableOpacity key={gt}
-                  onPress={() => setGlassType(gt)}
+                   onPress={() => setGlassType(gt)}
                   style={{
                     flex: 1, maxWidth: 84, alignItems: 'center', gap: 6,
                     paddingHorizontal: 8, paddingVertical: 10,
@@ -3014,28 +3770,101 @@ function MixSimulator({ selected, lang, onAdd, onReset }: {
       {/* ══ STAGE: POUR ══ */}
       {stage === 'pour' && (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, pointerEvents: 'box-none' }}>
-          {MIX_INGREDIENTS.map((ing, i) => (
-            <DraggableIngredient
-              key={ing.id}
-              ingredient={ing}
-              originX={bottlePositions[i].x}
-              originY={bottlePositions[i].y}
-              lang={lang}
-              isSelected={selected.some(s => s.id === ing.id)}
-              onDrop={onAdd}
-            />
-          ))}
-          {selected.length === 0 && (
+          
+          {/* Pourable Bottles on Shelf */}
+          <View style={{
+            position: 'absolute', top: 12, left: 0, right: 0,
+            flexDirection: 'row', justifyContent: 'center', gap: 14,
+            paddingHorizontal: 16, pointerEvents: 'box-none'
+          }}>
+            {selected.length === 0 ? (
+              <Text style={{ color: 'rgba(255,255,255,0.28)', fontSize: 11, fontWeight: '600', marginTop: 10 }}>
+                {lang === 'ko' ? '아래 목록에서 믹싱할 재료를 선택해주세요.' : 'Please select ingredients below.'}
+              </Text>
+            ) : (
+              selected.map((ing) => {
+                const sel = selections.find(x => x.ingredientId === ing.id);
+                const parts = sel ? sel.parts : 0;
+                return (
+                  <View key={ing.id} style={{ alignItems: 'center', width: 56, position: 'relative' }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        if (totalParts < maxParts) {
+                          addPart(ing.id);
+                        } else {
+                          Alert.alert(lang === 'ko' ? '용량 가득 참' : 'Glass Full', lang === 'ko' ? '선택하신 잔의 최대 용량에 도달했습니다.' : 'You have reached the maximum parts for this glass.');
+                        }
+                      }}
+                      style={{ alignItems: 'center' }}
+                    >
+                      <BottleSvg ingredient={ing} isSelected={parts > 0} />
+                      <Text style={{ fontSize: 9, color: parts > 0 ? '#4cde80' : '#fff', fontWeight: 'bold', marginTop: 2 }}>
+                        {parts > 0 ? `${parts} Parts` : '+ Pour'}
+                      </Text>
+                      <Text style={{ fontSize: 8, color: 'rgba(255,255,255,0.45)', marginTop: 1, textAlign: 'center', width: 56 }} numberOfLines={1}>
+                        {lang === 'ko' ? ing.nameKo : ing.name.split(' ')[0]}
+                      </Text>
+                    </TouchableOpacity>
+                    {parts > 0 && (
+                      <TouchableOpacity
+                        onPress={() => removePart(ing.id)}
+                        style={{
+                          position: 'absolute', top: -6, right: -4,
+                          width: 18, height: 18, borderRadius: 9,
+                          backgroundColor: 'rgba(255,80,80,0.85)',
+                          alignItems: 'center', justifyContent: 'center', zIndex: 12
+                        }}
+                      >
+                        <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold', lineHeight: 11 }}>−</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                );
+              })
+            )}
+          </View>
+
+          {/* Real-time Coach Bar */}
+          {selected.length > 0 && (
             <View style={{
-              position: 'absolute', left: 0, right: 0,
-              top: GT + (GB - GT) / 2 - 10,
-              alignItems: 'center', pointerEvents: 'none',
+              position: 'absolute', bottom: 78, left: 24, right: 24,
+              backgroundColor: 'rgba(15,13,26,0.85)', padding: 10, borderRadius: 12,
+              borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', pointerEvents: 'none'
             }}>
-              <Text style={{ color: 'rgba(255,255,255,0.16)', fontSize: 12, fontWeight: '600' }}>
-                {lang === 'ko' ? '병을 잡아 잔으로 끌어내리세요' : 'Drag a bottle into the glass'}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 2 }}>
+                <Text style={{ color: 'rgba(255,255,255,0.5)', fontSize: 10 }}>ABV</Text>
+                <Text style={{ color: '#fff', fontSize: 10, fontWeight: '700' }}>
+                  {Math.round(currentAbv)}%
+                </Text>
+              </View>
+              <View style={{ height: 4, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, marginBottom: 8, overflow: 'hidden' }}>
+                <View style={{
+                  width: `${Math.min(100, (currentAbv / 40) * 100)}%`, height: '100%',
+                  backgroundColor: (currentAbv >= envelope.minAbv && currentAbv <= envelope.maxAbv) ? '#4cde80' : '#ffb830'
+                }} />
+              </View>
+              
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 2 }}>
+                <Text style={{ color: 'rgba(255,255,255,0.5)', fontSize: 10 }}>
+                  {lang === 'ko' ? '단맛/산미 비율' : 'Sweet/Sour Balance'}
+                </Text>
+                <Text style={{ color: '#fff', fontSize: 10, fontWeight: '700' }}>
+                  {balanceText}
+                </Text>
+              </View>
+              <View style={{ height: 4, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, overflow: 'hidden' }}>
+                <View style={{
+                  width: `${Math.min(100, (sugarAcidRatio / 3) * 100)}%`, height: '100%',
+                  backgroundColor: (sugarAcidRatio >= 0.8 && sugarAcidRatio <= 1.5) ? '#4cde80' : '#ff6b6b'
+                }} />
+              </View>
+
+              <Text style={{ color: '#ffb830', fontSize: 10, fontWeight: '600', marginTop: 8, textAlign: 'center' }}>
+                {coachHint}
               </Text>
             </View>
           )}
+
           <View style={{
             position: 'absolute', bottom: 22, left: 20, right: 20,
             flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
@@ -3046,17 +3875,17 @@ function MixSimulator({ selected, lang, onAdd, onReset }: {
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={() => { if (selected.length > 0) setStage('mix'); }}
+              onPress={() => { if (totalParts >= envelope.minParts) setStage('mix'); }}
               style={{
                 paddingHorizontal: 22, paddingVertical: 11, borderRadius: 22,
-                backgroundColor: selected.length > 0 ? 'rgba(255,255,255,0.11)' : 'rgba(255,255,255,0.04)',
+                backgroundColor: totalParts >= envelope.minParts ? 'rgba(255,255,255,0.11)' : 'rgba(255,255,255,0.04)',
                 borderWidth: 1,
-                borderColor: selected.length > 0 ? 'rgba(255,255,255,0.26)' : 'rgba(255,255,255,0.10)',
-                opacity: selected.length > 0 ? 1 : 0.45,
+                borderColor: totalParts >= envelope.minParts ? 'rgba(255,255,255,0.26)' : 'rgba(255,255,255,0.10)',
+                opacity: totalParts >= envelope.minParts ? 1 : 0.45,
               }}
             >
               <Text style={{ color: '#fff', fontSize: 14, fontWeight: '700' }}>
-                {lang === 'ko' ? '다음 →' : 'Next →'}
+                {lang === 'ko' ? '믹스 단계로 →' : 'To Mix →'}
               </Text>
             </TouchableOpacity>
           </View>
@@ -3153,16 +3982,20 @@ function MixSimulator({ selected, lang, onAdd, onReset }: {
             flexDirection: 'row', justifyContent: 'center', gap: 8, flexWrap: 'wrap',
             paddingHorizontal: 18,
           }}>
-            {selected.map(ing => (
-              <View key={ing.id} style={{
-                paddingHorizontal: 11, paddingVertical: 5, borderRadius: 12,
-                backgroundColor: `${ing.color}1e`, borderWidth: 1, borderColor: `${ing.color}55`,
-              }}>
-                <Text style={{ color: ing.color, fontSize: 11, fontWeight: '700' }}>
-                  {lang === 'ko' ? ing.nameKo : ing.name.split(' ')[0]}
-                </Text>
-              </View>
-            ))}
+            {selected.map(ing => {
+              const sel = selections.find(x => x.ingredientId === ing.id);
+              const parts = sel ? sel.parts : 0;
+              return (
+                <View key={ing.id} style={{
+                  paddingHorizontal: 11, paddingVertical: 5, borderRadius: 12,
+                  backgroundColor: `${ing.color}1e`, borderWidth: 1, borderColor: `${ing.color}55`,
+                }}>
+                  <Text style={{ color: ing.color, fontSize: 11, fontWeight: '700' }}>
+                    {lang === 'ko' ? ing.nameKo : ing.name.split(' ')[0]} ({parts}P)
+                  </Text>
+                </View>
+              );
+            })}
           </View>
           <View style={{
             position: 'absolute', bottom: 18, left: 18, right: 18,
@@ -3180,6 +4013,9 @@ function MixSimulator({ selected, lang, onAdd, onReset }: {
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
+              onPress={() => {
+                onSaveRecipe?.(glassType, iceCount);
+              }}
               style={{
                 flex: 1, paddingVertical: 13, borderRadius: 20,
                 backgroundColor: 'rgba(255,255,255,0.10)',
@@ -3363,19 +4199,55 @@ function RecipeCard({ recipe, lang, expanded, onPress }: {
 }
 
 function MixScreen() {
-  const { lang, addJournalEntry }    = useAppStore();
+  const { lang, addJournalEntry, customRecipes, addCustomRecipe, toggleSavedRecipe, journalEntries, inventoryItems } = useAppStore();
   const t                            = TEXTS[lang];
   const C                            = useColors();
   const styles                       = useStyles();
-  const { selected, toggle, clear }  = useMixStore();
+  const { selections, addPart, removeIngredient, clear, iceCount } = useMixStore();
+  const selected = useSelectedIngredients();
+
+  const [simStage, setSimStage]      = useState<SimStage>('select');
   const [filterCat, setFilterCat]    = useState<'all' | RecipeCategory>('all');
   const [expandedId, setExpandedId]  = useState<string | null>(null);
   const [analyzing,  setAnalyzing]   = useState(false);
   const [prediction, setPrediction]  = useState<FlavorP | null>(null);
   const [adjustment, setAdjustment]  = useState<FlavorP>({ sweet:0, sour:0, bitter:0, body:0, aroma:0 });
+  const [journalRating, setJournalRating] = useState(5);
   const [savedFlash, setSavedFlash]  = useState(false);
 
-  const filtered = filterCat === 'all' ? RECIPES : RECIPES.filter(r => r.category === filterCat);
+  // Available ingredients for chips: user's inventory + PANTRY_INGREDIENTS
+  const availableIngredients = useMemo<MixIngredient[]>(() => {
+    const baseIngredients: MixIngredient[] = inventoryItems.map(item => ({
+      id: item.id,
+      name: item.brand || item.name,
+      nameKo: item.brand || item.name,
+      type: 'Base',
+      color: item.spiritType === 'whiskey' ? '#d07818' :
+             item.spiritType === 'gin' ? '#bce0f0' :
+             item.spiritType === 'vodka' ? '#e0f0ff' :
+             item.spiritType === 'rum' ? '#ebdca5' :
+             item.spiritType === 'tequila' ? '#ebf5db' :
+             item.spiritType === 'brandy' ? '#b05810' : '#ffffff',
+      baseProfile: item.profile,
+      role: 'base',
+      abv: item.abv || 40,
+      sugar: 1,
+      acid: 0,
+    }));
+    return [...baseIngredients, ...PANTRY_INGREDIENTS];
+  }, [inventoryItems]);
+
+  const toggle = (ing: MixIngredient) => {
+    const exists = selections.some(x => x.ingredientId === ing.id);
+    if (exists) {
+      removeIngredient(ing.id);
+    } else {
+      addPart(ing.id);
+    }
+  };
+
+  const allRecipes = useMemo(() => [...RECIPES, ...customRecipes], [customRecipes]);
+  const filtered = filterCat === 'all' ? allRecipes : allRecipes.filter(r => r.category === filterCat);
 
   const adjustedProfile = useMemo<FlavorP | null>(() => {
     if (!prediction) return null;
@@ -3390,35 +4262,96 @@ function MixScreen() {
 
   const similarDrinks = useMemo(() => {
     if (!adjustedProfile) return [];
-    return PAST_DRINKS_DB
+    
+    // 1. Rated spirits
+    const ratedSpirits = inventoryItems
+      .filter(item => (item.myRating ?? 0) > 0)
+      .map(item => ({
+        name: item.brand || item.name,
+        nameKo: item.brand || item.name,
+        emoji: item.spiritType === 'whiskey' ? '🥃' :
+               item.spiritType === 'gin' ? '🍸' :
+               item.spiritType === 'vodka' ? '🥛' :
+               item.spiritType === 'rum' ? '🍹' : '🍷',
+        profile: item.profile
+      }));
+
+    // 2. Journal entries
+    const journalCand = journalEntries.map(entry => ({
+      name: entry.mixName,
+      nameKo: entry.mixName,
+      emoji: '🍹',
+      profile: entry.profile
+    }));
+
+    // Combine unique candidates
+    const seen = new Set<string>();
+    const candidates: PastDrink[] = [];
+    const addCandidates = (list: PastDrink[]) => {
+      list.forEach(c => {
+        if (!seen.has(c.name.toLowerCase())) {
+          seen.add(c.name.toLowerCase());
+          candidates.push(c);
+        }
+      });
+    };
+
+    addCandidates(ratedSpirits);
+    addCandidates(journalCand);
+    addCandidates(PAST_DRINKS_DB);
+
+    return candidates
       .map(drink => ({ drink, score: calcFlavorSim(adjustedProfile, drink.profile) }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 3);
-  }, [adjustedProfile]);
+  }, [adjustedProfile, inventoryItems, journalEntries]);
 
+  // Volume weight and dilution prediction engine
   const handleAnalyze = () => {
     if (selected.length === 0) return;
     setAnalyzing(true);
     setPrediction(null);
     setAdjustment({ sweet:0, sour:0, bitter:0, body:0, aroma:0 });
+    
     setTimeout(() => {
-      const sum = selected.reduce(
-        (a, c) => ({
-          sweet:  a.sweet  + c.baseProfile.sweet,
-          sour:   a.sour   + c.baseProfile.sour,
-          bitter: a.bitter + c.baseProfile.bitter,
-          body:   a.body   + c.baseProfile.body,
-          aroma:  a.aroma  + c.baseProfile.aroma,
-        }),
-        { sweet:0, sour:0, bitter:0, body:0, aroma:0 },
-      );
-      const n = selected.length;
+      let totalParts = 0;
+      let sumSweet = 0;
+      let sumSour = 0;
+      let sumBitter = 0;
+      let sumBody = 0;
+      let sumAroma = 0;
+
+      selections.forEach(sel => {
+        const ing = selected.find(x => x.id === sel.ingredientId);
+        if (ing) {
+          totalParts += sel.parts;
+          sumSweet += sel.parts * ing.baseProfile.sweet;
+          sumSour += sel.parts * ing.baseProfile.sour;
+          sumBitter += sel.parts * ing.baseProfile.bitter;
+          sumBody += sel.parts * ing.baseProfile.body;
+          sumAroma += sel.parts * ing.baseProfile.aroma;
+        }
+      });
+
+      if (totalParts === 0) {
+        setAnalyzing(false);
+        return;
+      }
+
+      const rawSweet = sumSweet / totalParts;
+      const rawSour = sumSour / totalParts;
+      const rawBitter = sumBitter / totalParts;
+      const rawBody = sumBody / totalParts;
+      const rawAroma = sumAroma / totalParts;
+
+      const dilution = 1 / (1 + iceCount * 0.08);
+
       setPrediction({
-        sweet:  Math.min(5, Math.max(0, Math.round((sum.sweet  / n) * 1.2))),
-        sour:   Math.min(5, Math.max(0, Math.round( sum.sour   / n))),
-        bitter: Math.min(5, Math.max(0, Math.round( sum.bitter / n))),
-        body:   Math.min(5, Math.max(0, Math.round((sum.body   / n) * 1.5))),
-        aroma:  Math.min(5, Math.max(0, Math.round((sum.aroma  / n) * 1.1))),
+        sweet:  Math.min(5, Math.max(0, Math.round(rawSweet  * dilution))),
+        sour:   Math.min(5, Math.max(0, Math.round(rawSour   * dilution))),
+        bitter: Math.min(5, Math.max(0, Math.round(rawBitter * dilution))),
+        body:   Math.min(5, Math.max(0, Math.round(rawBody   * dilution))),
+        aroma:  Math.min(5, Math.max(0, Math.round(rawAroma  * dilution))),
       });
       setAnalyzing(false);
     }, 1500);
@@ -3432,13 +4365,90 @@ function MixScreen() {
       ingredients: selected.map(i => lang === 'ko' ? i.nameKo : i.name),
       profile: adjustedProfile,
       tags: genFlavorTags(adjustedProfile, lang),
-      rating: 4,
+      rating: journalRating,
       savedAt: new Date().toLocaleDateString(lang === 'ko' ? 'ko-KR' : 'en-US', { year:'numeric', month:'2-digit', day:'2-digit' }),
     };
     addJournalEntry(entry);
     setSavedFlash(true);
     setTimeout(() => setSavedFlash(false), 2000);
-  }, [adjustedProfile, selected, lang, addJournalEntry]);
+  }, [adjustedProfile, selected, lang, addJournalEntry, journalRating]);
+
+  const handleSaveRecipe = (glass: GlassType, ice: number) => {
+    if (selected.length === 0) return;
+    
+    // Calculate final ABV with dilution
+    let totalParts = 0;
+    let sumAbv = 0;
+    selections.forEach(sel => {
+      const ing = selected.find(x => x.id === sel.ingredientId);
+      if (ing) {
+        totalParts += sel.parts;
+        sumAbv += sel.parts * ing.abv;
+      }
+    });
+    const rawAbv = totalParts > 0 ? sumAbv / totalParts : 0;
+    const dilution = 1 / (1 + ice * 0.08);
+    const finalAbv = rawAbv * dilution;
+
+    const id = `custom_${Date.now()}`;
+    const primaryIng = selected.length > 0 ? selected[0] : null;
+    const nameEn = primaryIng ? `${primaryIng.name.split(' ')[0]} Custom Mix` : 'My Custom Mix';
+    const nameKo = primaryIng ? `${primaryIng.nameKo} 커스텀 믹스` : '나의 커스텀 믹스';
+
+    const ingListEn = selections.map(sel => {
+      const ing = selected.find(x => x.id === sel.ingredientId);
+      return ing ? `${ing.name} (${sel.parts} Parts)` : '';
+    }).filter(Boolean);
+    const ingListKo = selections.map(sel => {
+      const ing = selected.find(x => x.id === sel.ingredientId);
+      return ing ? `${ing.nameKo} (${sel.parts} Parts)` : '';
+    }).filter(Boolean);
+
+    const stepsEn = [
+      `Choose a ${glass} glass.`,
+      ice > 0 ? `Add ${ice} ice cube(s) to the glass.` : 'Prepare the glass without ice.',
+      ...selections.map(sel => {
+        const ing = selected.find(x => x.id === sel.ingredientId);
+        return `Pour ${sel.parts} Part(s) of ${ing ? ing.name : ''}.`;
+      }),
+      'Stir well to mix the ingredients.',
+      'Garnish and serve!'
+    ];
+    const stepsKo = [
+      `${glass === 'rocks' ? '온더락' : glass === 'highball' ? '하이볼' : glass === 'martini' ? '마티니' : '샷'} 잔을 준비합니다.`,
+      ice > 0 ? `잔에 얼음 ${ice}개를 추가합니다.` : '얼음 없이 잔을 준비합니다.',
+      ...selections.map(sel => {
+        const ing = selected.find(x => x.id === sel.ingredientId);
+        return `${ing ? ing.nameKo : ''} ${sel.parts} Parts를 잔에 따릅니다.`;
+      }),
+      '재료가 잘 섞이도록 저어줍니다.',
+      '맛있게 즐기세요!'
+    ];
+
+    const newRecipe: Recipe = {
+      id,
+      name: nameEn,
+      nameKo,
+      category: 'cocktail',
+      difficulty: 'Easy',
+      prepMins: 3,
+      abv: Math.round(finalAbv),
+      descEn: 'A custom creation mixed in My Bar.',
+      descKo: '마이 바에서 직접 만든 커스텀 레시피입니다.',
+      ingredients: ingListEn,
+      ingredientsKo: ingListKo,
+      stepsEn,
+      stepsKo,
+      color: primaryIng ? primaryIng.color : '#8060ff',
+    };
+
+    addCustomRecipe(newRecipe);
+    toggleSavedRecipe(id); // Save immediately
+    Alert.alert(
+      lang === 'ko' ? '레시피 저장됨' : 'Recipe Saved',
+      lang === 'ko' ? '커스텀 레시피가 보관함에 저장되었습니다!' : 'Your custom recipe has been saved to the Archive!'
+    );
+  };
 
   const isDark = useIsDark();
 
@@ -3452,11 +4462,11 @@ function MixScreen() {
         </View>
 
         {/* ── 시뮬레이션 히어로 ── */}
-        <MixSimulator selected={selected} lang={lang} onAdd={toggle} onReset={clear} />
+        <MixSimulator selected={selected} lang={lang} onReset={clear} onStageChange={setSimStage} onSaveRecipe={handleSaveRecipe} />
 
         {/* 재료 선택 칩 */}
         <View style={[styles.chipRow, { paddingHorizontal: 20, marginTop: 20 }]}>
-          {MIX_INGREDIENTS.map((ing) => {
+          {availableIngredients.map((ing) => {
             const on = selected.some((i) => i.id === ing.id);
             return (
               <TouchableOpacity key={ing.id}
@@ -3475,9 +4485,9 @@ function MixScreen() {
         {/* AI 분석 버튼 + 결과 */}
         <View style={{ paddingHorizontal: 20, marginTop: 16 }}>
           <TouchableOpacity
-            style={[styles.analyzeBtn, selected.length === 0 && { opacity: 0.42 }]}
+            style={[styles.analyzeBtn, (selected.length === 0 || simStage !== 'serve') && { opacity: 0.42 }]}
             onPress={handleAnalyze}
-            disabled={selected.length === 0 || analyzing}
+            disabled={selected.length === 0 || analyzing || simStage !== 'serve'}
           >
             <Text style={styles.analyzeTxt}>{analyzing ? t.analyzing : t.analyzeBtn}</Text>
           </TouchableOpacity>
@@ -3491,6 +4501,13 @@ function MixScreen() {
                 {genFlavorTags(adjustedProfile, lang).map((tg) => (
                   <Text key={tg} style={styles.flavorTag}>{tg}</Text>
                 ))}
+              </View>
+
+              {/* Tasting Note */}
+              <View style={{ marginTop: 12, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 8, backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', width: '100%' }}>
+                <Text style={{ fontSize: 13, color: C.text, fontStyle: 'italic', lineHeight: 18, textAlign: 'center' }}>
+                  "{generateTastingNote(adjustedProfile, lang)}"
+                </Text>
               </View>
 
               {/* ── Ratio Adjustment ── */}
@@ -3556,9 +4573,25 @@ function MixScreen() {
                 ))}
               </View>
 
+              {/* Star Rating Selector */}
+              <View style={{ width: '100%', marginTop: 20, alignItems: 'center' }}>
+                <Text style={{ fontSize: 11, color: C.textDim, fontWeight: '600', letterSpacing: 0.8, textTransform: 'uppercase', marginBottom: 4 }}>
+                  {lang === 'ko' ? '나의 저널 평점' : 'My Journal Rating'}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginVertical: 6 }}>
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <TouchableOpacity key={star} onPress={() => setJournalRating(star)}>
+                      <Text style={{ fontSize: 26, color: star <= journalRating ? '#ffc107' : C.surfaceHi }}>
+                        ★
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
               {/* Save to journal */}
               <TouchableOpacity
-                style={[styles.saveBtn, { marginTop: 20, backgroundColor: savedFlash ? C.primary : C.text }]}
+                style={[styles.saveBtn, { marginTop: 12, backgroundColor: savedFlash ? C.primary : C.text }]}
                 onPress={handleSaveToJournal}
                 disabled={savedFlash}
               >
@@ -4418,12 +5451,12 @@ function ArchiveRecipeCard({ recipe, lang }: { recipe: Recipe; lang: Lang }) {
 // TASTE GENOME VIEW
 // ─────────────────────────────────────────────────────────────────
 function TasteGenomeView({ lang }: { lang: Lang }) {
-  const { journalEntries } = useAppStore();
+  const { journalEntries, inventoryItems } = useAppStore();
   const C      = useColors();
   const styles = useStyles();
   const t      = TEXTS[lang];
 
-  const genome  = useMemo(() => computeGenomeProfile(INVENTORY, journalEntries), [journalEntries]);
+  const genome  = useMemo(() => computeGenomeProfile(inventoryItems, journalEntries), [inventoryItems, journalEntries]);
   const insight = genome ? genomeInsightText(genome, lang) : '';
 
   return (
@@ -4479,7 +5512,7 @@ function TasteGenomeView({ lang }: { lang: Lang }) {
 
 function ProfileScreen() {
   const { lang, toggleLang, theme, toggleTheme,
-          savedBarIds, savedSpiritIds, savedRecipeIds } = useAppStore();
+          savedBarIds, savedSpiritIds, savedRecipeIds, inventoryItems } = useAppStore();
   const C       = useColors();
   const styles  = useStyles();
   const t       = TEXTS[lang];
@@ -4516,7 +5549,7 @@ function ProfileScreen() {
           </Text>
           <Text style={{ fontSize: 12, color: C.textDim, marginTop: 2 }}>
             {profileView === 'genome'
-              ? (lang === 'ko' ? `${INVENTORY.filter(i=>i.myRating).length}개 평가 기록 반영` : `${INVENTORY.filter(i=>i.myRating).length} rated spirits`)
+              ? (lang === 'ko' ? `${inventoryItems.filter(i=>i.myRating).length}개 평가 기록 반영` : `${inventoryItems.filter(i=>i.myRating).length} rated spirits`)
               : (lang === 'ko' ? `총 ${totalCount}개 저장됨` : `${totalCount} items saved`)}
           </Text>
         </View>
@@ -4654,6 +5687,49 @@ function ProfileScreen() {
 export default function App() {
   useEffect(() => {
     Audio.setAudioModeAsync({ playsInSilentModeIOS: true, allowsRecordingIOS: false });
+
+    // Onboarding seed injection
+    const state = useAppStore.getState();
+    if (!state.seedInjected && state.inventoryItems.length === 0) {
+      const seeds: InventoryItem[] = [
+        {
+          id: 'seed_bourbon', name: 'Bourbon Whiskey', apiName: 'Bourbon', spiritType: 'whiskey',
+          brand: "Maker's Mark", abv: 45, quantity: 'full',
+          profile: { sweet: 4, sour: 1, bitter: 2, body: 4, aroma: 4 },
+          desc: { en: "Rich American whiskey with vanilla and caramel.", ko: "바닐라와 캐러멜 풍미가 깊은 미국 위스키." },
+          myRating: 4,
+          purchaseDate: new Date().toLocaleDateString('ko-KR'),
+          openedDate: new Date().toLocaleDateString('ko-KR'),
+          myNote: { en: 'Rich caramel finish.', ko: '캐러멜 피니시가 훌륭해요.' }
+        },
+        {
+          id: 'seed_gin', name: 'London Dry Gin', apiName: 'Gin', spiritType: 'gin',
+          brand: "Tanqueray", abv: 47, quantity: 'full',
+          profile: { sweet: 1, sour: 1, bitter: 3, body: 2, aroma: 4 },
+          desc: { en: "Crisp and classic gin with strong juniper and citrus.", ko: "주니퍼베리와 시트러스 향이 강한 클래식 진." },
+          myRating: 4,
+          purchaseDate: new Date().toLocaleDateString('ko-KR'),
+          openedDate: new Date().toLocaleDateString('ko-KR'),
+          myNote: { en: 'Very crisp G&T.', ko: '진토닉용으로 완벽합니다.' }
+        },
+        {
+          id: 'seed_rum', name: 'White Rum', apiName: 'Rum', spiritType: 'rum',
+          brand: "Bacardi Superior", abv: 40, quantity: 'full',
+          profile: { sweet: 2, sour: 0, bitter: 1, body: 2, aroma: 3 },
+          desc: { en: "Light and clean rum, perfect for refreshing cocktails.", ko: "상쾌한 칵테일에 아주 잘 어울리는 가볍고 깨끗한 럼." },
+          myRating: 4,
+          purchaseDate: new Date().toLocaleDateString('ko-KR'),
+          openedDate: new Date().toLocaleDateString('ko-KR'),
+          myNote: { en: 'Clean and sweet.', ko: '가볍고 은은한 단맛.' }
+        }
+      ];
+      useAppStore.setState({
+        inventoryItems: seeds,
+        shelf0Ids: seeds.map(s => s.id),
+        shelf1Ids: [],
+        seedInjected: true
+      });
+    }
   }, []);
 
   return (
